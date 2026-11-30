@@ -8,6 +8,7 @@ import {
   type GeminiApiKeyErrorCode,
   type GeminiApiKeyStatus,
   type LanguagePreference,
+  type ViggleApiKeyStatus,
   type PixverseAccountSwitchError,
   type PixverseAuthStatus,
   type ThemePreference
@@ -189,6 +190,14 @@ export function SettingsDialog({
   const [isSavingGeminiKey, setIsSavingGeminiKey] = useState(false);
   const [isClearingGeminiKey, setIsClearingGeminiKey] = useState(false);
   const [geminiKeyError, setGeminiKeyError] = useState<string | null>(null);
+  const [viggleKeyStatus, setViggleKeyStatus] = useState<ViggleApiKeyStatus | null>(null);
+  const [draftViggleKey, setDraftViggleKey] = useState("");
+  const [isCheckingViggleKey, setIsCheckingViggleKey] = useState(false);
+  const [isSavingViggleKey, setIsSavingViggleKey] = useState(false);
+  const [isClearingViggleKey, setIsClearingViggleKey] = useState(false);
+  const [viggleKeyError, setViggleKeyError] = useState<string | null>(null);
+  const [viggleBalance, setViggleBalance] = useState<number | null>(null);
+  const [isCheckingViggleBalance, setIsCheckingViggleBalance] = useState(false);
   const hasInitializedDraftForOpenRef = useRef(false);
   const themeOptions: Array<SettingsOption<ThemePreference>> = [
     { label: t("settings.theme.system"), value: "system" },
@@ -210,6 +219,8 @@ export function SettingsDialog({
       // Never leave pasted key material in renderer memory after closing.
       setDraftGeminiKey("");
       setGeminiKeyError(null);
+      setDraftViggleKey("");
+      setViggleKeyError(null);
       return;
     }
     if (hasInitializedDraftForOpenRef.current) return;
@@ -265,6 +276,7 @@ export function SettingsDialog({
   useEffect(() => {
     if (!open) return;
     void refreshGeminiKeyStatus();
+    void refreshViggleKeyStatus();
   }, [open]);
 
   const pixverseImageModelOptions = useMemo(() => {
@@ -394,6 +406,93 @@ export function SettingsDialog({
       setIsClearingGeminiKey(false);
     }
   }
+
+  async function refreshViggleKeyStatus(): Promise<void> {
+    setIsCheckingViggleKey(true);
+    try {
+      setViggleKeyStatus(await window.scatter.getViggleApiKeyStatus());
+    } catch {
+      setViggleKeyStatus({ configured: false, encryptionAvailable: false });
+    } finally {
+      setIsCheckingViggleKey(false);
+    }
+  }
+
+  async function saveViggleKey(): Promise<void> {
+    const key = draftViggleKey.trim();
+    if (!key) {
+      setViggleKeyError(geminiCopy.error["invalid-key"]);
+      return;
+    }
+    setIsSavingViggleKey(true);
+    setViggleKeyError(null);
+    try {
+      const result = await window.scatter.setViggleApiKey(key);
+      setViggleKeyStatus(result.status);
+      if (result.ok) setDraftViggleKey("");
+      else if (result.error) setViggleKeyError(geminiCopy.error[result.error]);
+    } catch {
+      setViggleKeyError(geminiCopy.error["storage-failed"]);
+    } finally {
+      setIsSavingViggleKey(false);
+    }
+  }
+
+  async function clearViggleKey(): Promise<void> {
+    setIsClearingViggleKey(true);
+    setViggleKeyError(null);
+    try {
+      const result = await window.scatter.clearViggleApiKey();
+      setViggleKeyStatus(result.status);
+      if (result.ok) { setDraftViggleKey(""); setViggleBalance(null); }
+      else if (result.error) setViggleKeyError(geminiCopy.error[result.error]);
+    } catch {
+      setViggleKeyError(geminiCopy.error["removal-failed"]);
+    } finally {
+      setIsClearingViggleKey(false);
+    }
+  }
+
+  async function checkViggleBalance(): Promise<void> {
+    setIsCheckingViggleBalance(true);
+    try {
+      const result = await window.scatter.getViggleCredits();
+      setViggleBalance(result.ok ? result.balance ?? null : null);
+    } catch {
+      setViggleBalance(null);
+    } finally {
+      setIsCheckingViggleBalance(false);
+    }
+  }
+
+  const viggleKeyUpdatedAt =
+    viggleKeyStatus?.configured && viggleKeyStatus.updatedAt
+      ? new Date(viggleKeyStatus.updatedAt).toLocaleDateString(i18nLanguage === "zh" ? "zh-CN" : "en-US")
+      : null;
+  const viggleStatusTone = isCheckingViggleKey || !viggleKeyStatus
+    ? "is-neutral"
+    : !viggleKeyStatus.encryptionAvailable
+      ? "is-warning"
+      : viggleKeyStatus.configured
+        ? "is-positive"
+        : "is-neutral";
+  const viggleStatusLabel = isCheckingViggleKey
+    ? geminiCopy.statusChecking
+    : !viggleKeyStatus
+      ? geminiCopy.statusNotConfigured
+      : !viggleKeyStatus.encryptionAvailable
+        ? geminiCopy.statusEncryptionUnavailable
+        : viggleKeyStatus.configured
+          ? viggleKeyUpdatedAt
+            ? geminiCopy.statusConfiguredDate(viggleKeyUpdatedAt)
+            : geminiCopy.statusConfigured
+          : geminiCopy.statusNotConfigured;
+  const canSaveViggleKey =
+    draftViggleKey.trim().length > 0 &&
+    viggleKeyStatus?.encryptionAvailable !== false &&
+    !isSavingViggleKey &&
+    !isCheckingViggleKey &&
+    !isClearingViggleKey;
 
   const pixverseStatusLabel = isSwitchingPixverse
     ? t("settings.pixverse.switching")
@@ -583,6 +682,65 @@ export function SettingsDialog({
                 </div>
               </div>
               {geminiKeyError ? <p className="settings-dialog-pixverse-error" role="alert">{geminiKeyError}</p> : null}
+            </section>
+
+            <section className="settings-dialog-pixverse" aria-labelledby="settings-dialog-viggle-title">
+              <div className="settings-dialog-pixverse-heading">
+                <h3 id="settings-dialog-viggle-title">{t("settings.viggle.title")}</h3>
+                <span className={`settings-dialog-pixverse-status ${viggleStatusTone}`} role="status">
+                  {viggleStatusLabel}
+                </span>
+              </div>
+              <p className="settings-dialog-pixverse-description">{t("settings.viggle.description")}</p>
+              <input
+                id="settings-dialog-viggle-key-input"
+                style={geminiKeyInputStyle}
+                type="password"
+                value={draftViggleKey}
+                onChange={(event) => setDraftViggleKey(event.target.value)}
+                placeholder="sk-…"
+                aria-label={t("settings.viggle.title")}
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
+                disabled={isSavingViggleKey || isClearingViggleKey}
+              />
+              {viggleKeyStatus && !viggleKeyStatus.encryptionAvailable ? (
+                <p className="settings-dialog-pixverse-description">{geminiCopy.encryptionHint}</p>
+              ) : null}
+              <div className="settings-dialog-pixverse-controls">
+                <span className="settings-dialog-pixverse-account">
+                  {viggleBalance !== null ? t("settings.viggle.balance", { credits: viggleBalance }) : t("settings.viggle.balanceUnknown")}
+                </span>
+                <div className="settings-dialog-pixverse-actions">
+                  <KitButton
+                    filled={false}
+                    size="sm"
+                    disabled={!viggleKeyStatus?.configured || isCheckingViggleBalance}
+                    onClick={() => void checkViggleBalance()}
+                  >
+                    {t("settings.viggle.checkBalance")}
+                  </KitButton>
+                  <KitButton
+                    filled={false}
+                    size="sm"
+                    disabled={!viggleKeyStatus?.configured || isSavingViggleKey || isClearingViggleKey}
+                    onClick={() => void clearViggleKey()}
+                  >
+                    {isClearingViggleKey ? geminiCopy.clearing : geminiCopy.clear}
+                  </KitButton>
+                  <KitButton
+                    filled
+                    size="sm"
+                    disabled={!canSaveViggleKey}
+                    onClick={() => void saveViggleKey()}
+                  >
+                    {isSavingViggleKey ? geminiCopy.saving : geminiCopy.save}
+                  </KitButton>
+                </div>
+              </div>
+              {viggleKeyError ? <p className="settings-dialog-pixverse-error" role="alert">{viggleKeyError}</p> : null}
             </section>
           </div>
 

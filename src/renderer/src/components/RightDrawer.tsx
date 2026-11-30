@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState, type ReactElement, type ReactNode } from "react";
-import type { RunMode, ScatterEdge, ScatterNode } from "../../../shared/types";
+import type { ModelLibraryItem, RunMode, ScatterEdge, ScatterNode } from "../../../shared/types";
 import { useI18n } from "../lib/i18n";
 import { childCount } from "../lib/markdown";
 import type { Translate } from "../lib/translations";
@@ -7,10 +7,11 @@ import { IconButton } from "./ui/icon-button";
 import { Segmented, SegmentedItem } from "./ui/segmented";
 import { TooltipAnchor } from "./ui/tooltip";
 import { TaskItem } from "./ui/task-item";
+import { MediaPicker } from "./MediaPicker";
 import { Toast, ToastViewport } from "./ui/toast";
 
 interface RightDrawerProps {
-  drawer: "tasks" | "markdown" | null;
+  drawer: "tasks" | "markdown" | "node" | null;
   nodes: ScatterNode[];
   edges: ScatterEdge[];
   selectedNodeId: string | null;
@@ -18,6 +19,12 @@ interface RightDrawerProps {
   currentRunMode: RunMode;
   onSelectNode: (nodeId: string, mode: RunMode) => void;
   onRunNode: (nodeId: string, mode: RunMode) => void;
+  onRunNodeDetail?: (nodeId: string) => void;
+  onOpenPresets?: (nodeId: string) => void;
+  onPickMediaNode?: (mediaNodeId: string) => void;
+  onPickModel?: (item: ModelLibraryItem) => void;
+  modelLibrary?: ModelLibraryItem[];
+  onClose?: () => void;
 }
 
 type MarkdownView = "source" | "preview";
@@ -207,6 +214,108 @@ function MarkdownPreview({ markdown }: { markdown: string }): ReactElement {
   return <div className="markdown-preview">{blocks}</div>;
 }
 
+
+type NodeDetailTab = "input" | "result" | "details" | "tracking";
+
+function NodeDetail({ node, nodes, edges, modelLibrary, onPickMediaNode, onPickModel, onRunNodeDetail, onOpenPresets, onClose }: {
+  node: ScatterNode;
+  nodes: ScatterNode[];
+  edges: ScatterEdge[];
+  modelLibrary: ModelLibraryItem[];
+  onPickMediaNode?: (mediaNodeId: string) => void;
+  onPickModel?: (item: ModelLibraryItem) => void;
+  onRunNodeDetail?: (nodeId: string) => void;
+  onOpenPresets?: (nodeId: string) => void;
+  onClose?: () => void;
+}): ReactElement {
+  const { t } = useI18n();
+  const [tab, setTab] = useState<NodeDetailTab>("input");
+  const connected = edges.filter((e) => e.target === node.id && !e.targetHandle)
+    .map((e) => nodes.find((n) => n.id === e.source)).filter((n): n is ScatterNode => Boolean(n));
+  const mediaNodes = connected.filter((n) => n.data.nodeKind === "image-reference" || n.data.nodeKind === "video-reference");
+  const driving = mediaNodes.find((n) => n.data.nodeKind === "video-reference");
+  const characters = mediaNodes.filter((n) => n.data.nodeKind === "image-reference");
+  const outputNodeId = node.data.viggleOutputNodeId ?? node.data.pixverseOutputNodeId;
+  const outputNode = outputNodeId ? nodes.find((n) => n.id === outputNodeId) : undefined;
+  const outputAttachment = outputNode?.data.attachments[0];
+  const isGeneration = node.data.nodeKind === "viggle-remake" || node.data.nodeKind === "pixverse-generation";
+  return (
+    <div className="task-sidebar">
+      <div className="markdown-sidebar-heading">
+        <p className="right-sidebar-title">{node.data.title || t("drawer.unnamedTask")}</p>
+        {onClose ? <IconButton filled={false} icon="x" size="sm" aria-label={t("drawer.closeNodeDetail")} onClick={onClose} /> : null}
+      </div>
+      <Segmented aria-label={t("drawer.nodeDetail")}>
+        <SegmentedItem icon="marker-code" selected={tab === "input"} aria-label={t("drawer.nodeInput")} onClick={() => setTab("input")} />
+        <SegmentedItem icon="notebook-narrow" selected={tab === "result"} aria-label={t("drawer.nodeResult")} onClick={() => setTab("result")} />
+        <SegmentedItem icon="tasks" selected={tab === "details"} aria-label={t("drawer.nodeDetails")} onClick={() => setTab("details")} />
+        <SegmentedItem icon="lightbulb-glow" selected={tab === "tracking"} aria-label={t("drawer.nodeTracking")} onClick={() => setTab("tracking")} />
+      </Segmented>
+      <div className="task-list">
+        {tab === "input" ? (
+          <div className="node-detail-pane">
+            <strong>{t("workflow.viggleDrivingVideo")}</strong>
+            <p>{driving ? driving.data.attachments.find((a) => a.kind === "video")?.originalName || driving.data.title : t("workflow.viggleNoDrivingVideo")}</p>
+            <strong>{t("workflow.viggleCharacters")} ({characters.length}/10)</strong>
+            {characters.map((n, i) => <p key={n.id}>Character{i + 1} · {n.data.attachments.find((a) => a.kind === "image")?.originalName || n.data.title}</p>)}
+            <strong>{t("workflow.vigglePrompt")}</strong>
+            <p>{node.data.vigglePrompt || node.data.body || "—"}</p>
+            {isGeneration && onPickMediaNode && onPickModel ? (
+              <MediaPicker nodes={nodes} modelLibrary={modelLibrary} onPickMediaNode={onPickMediaNode} onPickModel={onPickModel} />
+            ) : null}
+          </div>
+        ) : null}
+        {tab === "result" ? (
+          <div className="node-detail-pane">
+            {outputAttachment ? (
+              <>
+                {outputAttachment.kind === "video"
+                  ? <video className="results-detail-media" src={outputAttachment.fileUrl} controls preload="metadata" playsInline />
+                  : <img className="results-detail-media" src={outputAttachment.fileUrl} alt={outputAttachment.originalName} />}
+                <p>{outputAttachment.originalName}</p>
+                {node.data.nodeKind === "viggle-remake" ? <p className="settings-dialog-pixverse-description">{t("workflow.viggleUrlExpiry")}</p> : null}
+              </>
+            ) : <p className="empty-copy">{t("drawer.noTasks")}</p>}
+          </div>
+        ) : null}
+        {tab === "details" ? (
+          <div className="node-detail-pane">
+            {node.data.nodeKind === "viggle-remake" ? (
+              <>
+                <p>{t("workflow.viggleEnhanceMode")}: {node.data.viggleEnhanceMode || "planner"}</p>
+                <p>{t("workflow.viggleWatermark")}: {node.data.viggleWatermark ? "✓" : "—"}</p>
+                {node.data.viggleJobId ? <p>{t("workflow.viggleJobId")}: {node.data.viggleJobId}</p> : null}
+                {node.data.viggleCostCredits !== undefined ? <p>{t("workflow.viggleCost", { credits: node.data.viggleCostCredits })}</p> : null}
+                <p>{t("workflow.viggleDrivingVideo")}: {driving?.data.attachments.find((a) => a.kind === "video")?.durationMs ? `${Math.round((driving.data.attachments.find((a) => a.kind === "video")?.durationMs || 0) / 100) / 10}s` : "—"}</p>
+              </>
+            ) : (
+              <>
+                <p>{node.data.title}</p>
+                <p>{node.data.body || "—"}</p>
+              </>
+            )}
+            {node.data.viggleError ? <p className="workflow-error" role="alert">{t(`workflow.viggleError.${node.data.viggleError}` as "workflow.viggleError.generation-failed")}</p> : null}
+            {node.data.pixverseError ? <p className="workflow-error" role="alert">{t(`workflow.pixverseError.${node.data.pixverseError}` as "workflow.pixverseError.generation-failed")}</p> : null}
+          </div>
+        ) : null}
+        {tab === "tracking" ? (
+          <div className="node-detail-pane">
+            <p>{t("workflow.viggleRunHistory")}: {node.data.viggleStatus || node.data.pixverseStatus || "idle"}</p>
+            {(node.data.viggleRunHistory || []).map((run) => (
+              <p key={run.jobId}>{run.jobId} · {run.enhanceMode} · {run.costCredits} · {run.status} · {new Date(run.createdAt).toLocaleString()}</p>
+            ))}
+            {!(node.data.viggleRunHistory || []).length ? <p className="empty-copy">{t("workflow.viggleNoRuns")}</p> : null}
+          </div>
+        ) : null}
+      </div>
+      <div className="settings-dialog-pixverse-actions">
+        {onRunNodeDetail ? <button className="workflow-replace-button nodrag" type="button" onClick={() => onRunNodeDetail(node.id)}>{node.data.nodeKind === "viggle-remake" ? t("workflow.viggleRun") : t("task.run")}</button> : null}
+        {node.data.nodeKind === "viggle-remake" && onOpenPresets ? <button className="workflow-replace-button nodrag" type="button" onClick={() => onOpenPresets(node.id)}>{t("presets.manage")}</button> : null}
+      </div>
+    </div>
+  );
+}
+
 export function RightDrawer({
   drawer,
   nodes,
@@ -215,7 +324,13 @@ export function RightDrawer({
   markdown,
   currentRunMode,
   onSelectNode,
-  onRunNode
+  onRunNode,
+  onRunNodeDetail,
+  onOpenPresets,
+  onPickMediaNode,
+  onPickModel,
+  modelLibrary = [],
+  onClose
 }: RightDrawerProps): ReactElement {
   const { t } = useI18n();
   const [copyStatus, setCopyStatus] = useState<"idle" | "success">("idle");
@@ -255,10 +370,12 @@ export function RightDrawer({
     <aside
       className={`right-drawer is-${renderedDrawer} ${isOpen ? "is-open" : "is-collapsed"}`}
       aria-hidden={!isOpen}
-      aria-label={renderedDrawer === "tasks" ? t("drawer.tasks") : t("drawer.markdown")}
+      aria-label={renderedDrawer === "tasks" ? t("drawer.tasks") : renderedDrawer === "node" ? t("drawer.nodeDetail") : t("drawer.markdown")}
       inert={!isOpen}
     >
-      {renderedDrawer === "tasks" ? (
+      {renderedDrawer === "node" && selectedNode ? (
+        <NodeDetail node={selectedNode} nodes={nodes} edges={edges} modelLibrary={modelLibrary} onPickMediaNode={onPickMediaNode} onPickModel={onPickModel} onRunNodeDetail={onRunNodeDetail} onOpenPresets={onOpenPresets} onClose={onClose} />
+      ) : renderedDrawer === "tasks" ? (
         <div className="task-sidebar">
           <p className="right-sidebar-title">{t("drawer.tasks")}</p>
           <div className="task-list">

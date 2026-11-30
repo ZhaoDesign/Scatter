@@ -47,6 +47,13 @@ export function defaultNodeData(kind: WorkflowNodeKind, title: string, body = ""
       replicationScopeName: title,
       replicationTimeRange: ""
     } : {}),
+    ...(kind === "viggle-remake" ? {
+      viggleEnhanceMode: "planner" as const,
+      vigglePrompt: "",
+      viggleWatermark: false,
+      viggleStatus: "idle" as const,
+      viggleRunHistory: []
+    } : {}),
     ...(kind === "pixverse-generation" ? {
       pixverseMode: "video" as const,
       pixverseVideoMethod: "create" as const,

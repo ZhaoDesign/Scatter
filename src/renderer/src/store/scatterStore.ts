@@ -37,7 +37,7 @@ interface ScatterState {
   edges: ScatterEdge[];
   groups: CanvasGroup[];
   selectedNodeId: string | null;
-  drawer: "tasks" | "markdown" | null;
+  drawer: "tasks" | "markdown" | "node" | null;
   theme: "light" | "dark";
   status: string;
   pixverseImageDefaultModel: string;
@@ -63,7 +63,7 @@ interface ScatterState {
   appendAttachments: (nodeId: string, attachments: Attachment[]) => void;
   removeAttachment: (nodeId: string, attachmentId: string) => void;
   setSelectedNodeId: (nodeId: string | null) => void;
-  setDrawer: (drawer: "tasks" | "markdown" | null) => void;
+  setDrawer: (drawer: "tasks" | "markdown" | "node" | null) => void;
   setTheme: (theme: "light" | "dark") => void;
   setStatus: (status: string) => void;
   setPixverseImageDefaultModel: (model: string) => void;

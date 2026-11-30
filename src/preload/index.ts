@@ -27,6 +27,14 @@ import type {
   PixverseGenerationResult,
   ScatterDocument,
   ScatterProjectInfo,
+  HistoryVersion,
+  ViggleApiKeyResult,
+  ViggleApiKeyStatus,
+  ViggleCreditsResult,
+  VigglePreset,
+  VigglePresetInput,
+  ViggleRemakeRequest,
+  ViggleRemakeResult,
   SkillCatalogItem
 } from "../shared/types";
 
@@ -44,6 +52,17 @@ const api = {
   switchPixverseAccount: (): Promise<PixverseAccountSwitchResult> => ipcRenderer.invoke("scatter:pixverse-switch-account"),
   getPixverseCapabilities: (mode: PixverseCreateMode): Promise<PixverseCapabilitiesResult> => ipcRenderer.invoke("scatter:pixverse-capabilities", mode),
   runPixverseGeneration: (request: PixverseGenerationRequest): Promise<PixverseGenerationResult> => ipcRenderer.invoke("scatter:pixverse-generate", request),
+  getViggleApiKeyStatus: (): Promise<ViggleApiKeyStatus> => ipcRenderer.invoke("scatter:viggle-key-status"),
+  setViggleApiKey: (key: string): Promise<ViggleApiKeyResult> => ipcRenderer.invoke("scatter:viggle-key-set", key),
+  clearViggleApiKey: (): Promise<ViggleApiKeyResult> => ipcRenderer.invoke("scatter:viggle-key-clear"),
+  getViggleCredits: (): Promise<ViggleCreditsResult> => ipcRenderer.invoke("scatter:viggle-credits"),
+  runViggleRemake: (request: ViggleRemakeRequest): Promise<ViggleRemakeResult> => ipcRenderer.invoke("scatter:viggle-remake-run", request),
+  listHistoryVersions: (projectPath: string): Promise<HistoryVersion[]> => ipcRenderer.invoke("scatter:history-list", projectPath),
+  restoreHistoryVersion: (projectPath: string, versionId: string): Promise<ScatterDocument> => ipcRenderer.invoke("scatter:history-restore", projectPath, versionId),
+  listVigglePresets: (): Promise<VigglePreset[]> => ipcRenderer.invoke("scatter:viggle-presets-list"),
+  saveVigglePreset: (input: VigglePresetInput): Promise<VigglePreset[]> => ipcRenderer.invoke("scatter:viggle-presets-save", input),
+  renameVigglePreset: (id: string, name: string): Promise<VigglePreset[]> => ipcRenderer.invoke("scatter:viggle-presets-rename", id, name),
+  deleteVigglePreset: (id: string): Promise<VigglePreset[]> => ipcRenderer.invoke("scatter:viggle-presets-delete", id),
   updates: {
     getState: (): Promise<AppUpdateState> => ipcRenderer.invoke("scatter:updates:get-state"),
     check: (): Promise<AppUpdateState> => ipcRenderer.invoke("scatter:updates:check"),

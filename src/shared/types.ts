@@ -201,7 +201,136 @@ export type WorkflowNodeKind =
   | "reference-binding"
   | "role-binding"
   | "depth-conversion"
-  | "pixverse-generation";
+  | "pixverse-generation"
+  | "viggle-remake";
+
+export type ViggleEnhanceMode = "normal" | "planner" | "agent";
+export type ViggleStatus = "idle" | "running" | "completed" | "error";
+export type ViggleGenerationError =
+  | "key-not-configured"
+  | "encryption-unavailable"
+  | "invalid-request"
+  | "driving-video-required"
+  | "character-required"
+  | "driving-video-too-long"
+  | "driving-video-too-short"
+  | "too-many-characters"
+  | "file-too-large"
+  | "auth-failed"
+  | "insufficient-credits"
+  | "rate-limited"
+  | "timeout"
+  | "service-error"
+  | "generation-failed"
+  | "download-failed"
+  | "request-failed";
+
+export interface ViggleRunRecord {
+  jobId: string;
+  enhanceMode: ViggleEnhanceMode;
+  costCredits: number;
+  status: "ready" | "failed" | "cancelled";
+  createdAt: string;
+  outputNodeId?: string;
+}
+
+export interface ViggleRemakeRequest {
+  projectPath: string;
+  nodeId: string;
+  drivingVideoPath: string;
+  drivingVideoDurationMs?: number;
+  characterImagePaths: string[];
+  prompt: string;
+  enhanceMode: ViggleEnhanceMode;
+  watermark: boolean;
+}
+
+export interface ViggleRemakeResult {
+  ok: boolean;
+  jobId?: string;
+  costCredits?: number;
+  attachments: Attachment[];
+  error?: ViggleGenerationError;
+}
+
+export interface ViggleCreditsResult {
+  ok: boolean;
+  balance?: number;
+  error?: ViggleGenerationError;
+}
+
+/** Presence metadata only. The key itself is never exposed to the renderer. */
+export type ViggleApiKeyStatus = GeminiApiKeyStatus;
+export type ViggleApiKeyErrorCode = GeminiApiKeyErrorCode;
+export type ViggleApiKeyResult = GeminiApiKeyResult;
+
+export interface VigglePresetSettings {
+  enhanceMode: ViggleEnhanceMode;
+  prompt: string;
+  watermark: boolean;
+}
+
+export interface VigglePreset {
+  id: string;
+  name: string;
+  settings: VigglePresetSettings;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VigglePresetInput {
+  name: string;
+  settings: VigglePresetSettings;
+}
+
+export type PixversePresetSettings = {
+  mode: "image" | "video";
+  model: string;
+  settings: Record<string, PixverseGenerationParameter>;
+};
+
+export interface HistoryVersion {
+  id: string;
+  label: string;
+  createdAt: string;
+  nodeCount: number;
+  edgeCount: number;
+  nodeTitles: string[];
+}
+
+export interface HistoryVersionDetail extends HistoryVersion {
+  document: ScatterDocument;
+}
+
+export type ModelLibrarySource = "upload" | "generated" | "result";
+
+export interface ModelLibraryItem {
+  id: string;
+  name: string;
+  tags: string[];
+  source: ModelLibrarySource;
+  attachmentId: string;
+  storedPath: string;
+  relativePath: string;
+  fileUrl: string;
+  originalName: string;
+  mime: string;
+  size: number;
+  createdAt: string;
+}
+
+export interface GeneratedResultItem {
+  id: string;
+  kind: "image" | "video";
+  attachment: Attachment;
+  nodeId: string;
+  nodeTitle: string;
+  source: "pixverse" | "viggle" | "other";
+  runNumber?: number;
+  resultIndex?: number;
+  createdAt: string;
+  generationNodeId?: string;
+}
 
 export type ReplicationMode = "photo" | "video";
 
@@ -426,6 +555,21 @@ export interface ScatterNodeData extends Record<string, unknown> {
   pixverseGenerationNodeId?: string;
   pixverseRunNumber?: number;
   pixverseResultIndex?: number;
+  /** Viggle Remake generation node state. */
+  viggleEnhanceMode?: ViggleEnhanceMode;
+  vigglePrompt?: string;
+  viggleWatermark?: boolean;
+  viggleStatus?: ViggleStatus;
+  viggleError?: ViggleGenerationError;
+  viggleJobId?: string;
+  viggleOutputNodeId?: string;
+  viggleRunCount?: number;
+  viggleCostCredits?: number;
+  viggleRunHistory?: ViggleRunRecord[];
+  /** Result media nodes keep their originating Viggle generation and iteration. */
+  viggleGenerationNodeId?: string;
+  viggleRunNumber?: number;
+  viggleResultIndex?: number;
   /**
    * Task-node-only: reference material allocations keyed by the connected
    * image/video node id. Each task owns its own aliases, order and purpose.
@@ -551,6 +695,8 @@ export interface ScatterDocument {
   groups?: CanvasGroup[];
   /** Optional project-wide execution boundary; preview-only documents cannot dispatch runs. */
   executionMode?: "preview-only" | "enabled";
+  /** Model library entries. Files live in `.scatter/assets`; only metadata is here. */
+  modelLibrary?: ModelLibraryItem[];
 }
 
 export interface OpenProjectResult {

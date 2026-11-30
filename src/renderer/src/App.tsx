@@ -32,7 +32,9 @@ import type {
   AttachmentInput,
   CanvasGroup,
   CanvasGroupLayout,
+  GeneratedResultItem,
   LanguagePreference,
+  ModelLibraryItem,
   OpenProjectResult,
   PixverseCreateMode,
   PixverseGenerationParameter,
@@ -46,6 +48,7 @@ import type {
   ScatterNodeData,
   ScatterProjectInfo,
   ThemePreference,
+  VigglePresetSettings,
   WorkflowNodeKind
 } from "../../shared/types";
 import { defaultAchievementState, defaultAppSettings } from "../../shared/types";
@@ -77,6 +80,11 @@ import {
 import { achievements, type AchievementDefinition } from "./lib/achievements";
 import { AchievementToast } from "./components/AchievementToast";
 import { AchievementsWall } from "./components/AchievementsWall";
+import { HistoryDialog } from "./components/HistoryDialog";
+import { ModelLibrary } from "./components/ModelLibrary";
+import { ResultsLibrary } from "./components/ResultsLibrary";
+import { VigglePresetsDialog } from "./components/VigglePresetsDialog";
+import { generationNodeConfig } from "./lib/generatedResults";
 import { AccessibilityPermissionDialog } from "./components/AccessibilityPermissionDialog";
 import { AssistantProviderPreferenceDialog } from "./components/AssistantProviderPreferenceDialog";
 import { Sidebar } from "./components/Sidebar";
@@ -144,7 +152,7 @@ const initialUpdateState = {
 
 type FlowPosition = { x: number; y: number };
 type MeasuredScatterNode = ScatterNode & { measured?: { width?: number; height?: number } };
-type AppView = "canvas" | "achievements";
+type AppView = "canvas" | "achievements" | "results" | "models";
 type CanvasTool = "select" | "pan" | "section";
 type GroupResizeHandle = "n" | "ne" | "e" | "se" | "s" | "sw" | "w" | "nw";
 type ConnectedNodeSide = "left" | "right";
@@ -659,7 +667,8 @@ function toDocument(
   nodes: ScatterNode[],
   edges: ScatterEdge[],
   groups: CanvasGroup[] = [],
-  executionMode?: ScatterDocument["executionMode"]
+  executionMode?: ScatterDocument["executionMode"],
+  modelLibrary?: ModelLibraryItem[]
 ): ScatterDocument {
   return {
     version: 1,
@@ -669,7 +678,8 @@ function toDocument(
     nodes: nodes.map(nodeForDocument),
     edges: edges.map(edgeForDocument),
     ...(groups.length ? { groups: groups.map(groupForDocument) } : {}),
-    ...(executionMode ? { executionMode } : {})
+    ...(executionMode ? { executionMode } : {}),
+    ...(modelLibrary?.length ? { modelLibrary } : {})
   };
 }
 
@@ -678,15 +688,17 @@ function documentContentKey(
   nodes: ScatterNode[],
   edges: ScatterEdge[],
   groups: CanvasGroup[] = [],
-  executionMode?: ScatterDocument["executionMode"]
+  executionMode?: ScatterDocument["executionMode"],
+  modelLibrary?: ModelLibraryItem[]
 ): string {
-  const document = toDocument(projectName, nodes, edges, groups, executionMode);
+  const document = toDocument(projectName, nodes, edges, groups, executionMode, modelLibrary);
   return JSON.stringify({
     projectName: document.projectName,
     viewport: document.viewport,
     nodes: document.nodes,
     edges: document.edges,
     groups: document.groups ?? [],
+    modelLibrary: document.modelLibrary ?? [],
     executionMode: document.executionMode
   });
 }
@@ -770,7 +782,7 @@ function App(): ReactElement {
       const depthOutputIds = depthOutputVideoIds(baseNodes, baseEdges);
       return baseNodes.map((node) => {
         const kind = node.data.nodeKind;
-        if (kind && !["task", "generic-prompt", "seedance-generation", "pixverse-generation"].includes(kind)) return node;
+        if (kind && !["task", "generic-prompt", "seedance-generation", "pixverse-generation", "viggle-remake"].includes(kind)) return node;
         const { assignments, body } = normalizeTaskAssignments(node, baseNodes, baseEdges, depthOutputIds);
         if (assignments === node.data.referenceAssignments && body === undefined) return node;
         return {
@@ -816,6 +828,10 @@ function App(): ReactElement {
   }));
   const [achievementToastQueue, setAchievementToastQueue] = useState<AchievementDefinition[]>([]);
   const [activeView, setActiveView] = useState<AppView>("canvas");
+  const [modelLibrary, setModelLibrary] = useState<ModelLibraryItem[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [presetsOpen, setPresetsOpen] = useState(false);
+  const [presetsNodeId, setPresetsNodeId] = useState<string | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -917,6 +933,8 @@ function App(): ReactElement {
   }, [edges, isReplicationDemo, nodes]);
   const isCanvasView = activeView === "canvas";
   const isAchievementsView = activeView === "achievements";
+  const isResultsView = activeView === "results";
+  const isModelsView = activeView === "models";
   const panModeActive = canvasTool === "pan" || spacePanActive;
   const effectiveTranslucentBackground = !isWindows && translucentBackground;
 
@@ -1673,7 +1691,8 @@ function App(): ReactElement {
       const shouldRevealCanvas = useScatterStore.getState().project === null;
       loadedProjectPathRef.current = result.project.path;
       skipNextAutosavePathRef.current = result.project.path;
-      lastSavedDocumentKeyRef.current = documentContentKey(result.project.name, result.document.nodes, result.document.edges, result.document.groups ?? [], result.document.executionMode);
+      lastSavedDocumentKeyRef.current = documentContentKey(result.project.name, result.document.nodes, result.document.edges, result.document.groups ?? [], result.document.executionMode, result.document.modelLibrary ?? []);
+      setModelLibrary(result.document.modelLibrary ?? []);
       setActiveView("canvas");
       setCanvasRevealActive(shouldRevealCanvas);
       const document = {
@@ -1766,8 +1785,8 @@ function App(): ReactElement {
       return;
     }
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-    const nextDocument = toDocument(project.name, nodes, edges, groups, scatterDocument?.executionMode);
-    const documentKey = documentContentKey(project.name, nodes, edges, groups, scatterDocument?.executionMode);
+    const nextDocument = toDocument(project.name, nodes, edges, groups, scatterDocument?.executionMode, modelLibrary);
+    const documentKey = documentContentKey(project.name, nodes, edges, groups, scatterDocument?.executionMode, modelLibrary);
     if (documentKey === lastSavedDocumentKeyRef.current) return;
     const targetProject = project;
     saveTimerRef.current = window.setTimeout(() => {
@@ -1777,7 +1796,7 @@ function App(): ReactElement {
     return () => {
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     };
-  }, [nodes, edges, groups, project, scatterDocument?.executionMode, saveDocumentSnapshot]);
+  }, [nodes, edges, groups, project, scatterDocument?.executionMode, modelLibrary, saveDocumentSnapshot]);
 
   const getVisibleCanvasCenterPosition = useCallback((): FlowPosition => {
     const canvasRect = canvasShellRef.current?.getBoundingClientRect();
@@ -1815,7 +1834,8 @@ function App(): ReactElement {
       "reference-binding": t("workflow.referenceBindingNode"),
       "role-binding": t("workflow.roleBindingNode"),
       "depth-conversion": t("workflow.depthNode"),
-      "pixverse-generation": t("workflow.pixverseGenerationNode")
+      "pixverse-generation": t("workflow.pixverseGenerationNode"),
+      "viggle-remake": t("workflow.viggleRemakeNode")
     };
     const node = kind === "task"
       ? emptyNode(position, nodes, t)
@@ -3249,6 +3269,104 @@ function App(): ReactElement {
     }
   }, [commitCanvasChange, project, setStatus, t, updateNodeData]);
 
+
+  const runViggleRemake = useCallback(async (nodeId: string): Promise<void> => {
+    if (useScatterStore.getState().document?.executionMode === "preview-only") {
+      setStatus(t("status.previewOnly"));
+      return;
+    }
+    if (!project) return;
+    const canvasAtStart = useScatterStore.getState();
+    const node = canvasAtStart.nodes.find((item) => item.id === nodeId && item.data.nodeKind === "viggle-remake");
+    if (!node || node.data.viggleStatus === "running") return;
+    const connectedSources = canvasAtStart.edges
+      .filter((edge) => edge.target === nodeId && !edge.targetHandle)
+      .map((edge) => canvasAtStart.nodes.find((item) => item.id === edge.source))
+      .filter((item): item is ScatterNode => Boolean(item));
+    const assignedMedia = connectedSources
+      .filter((source) => source.data.nodeKind === "image-reference" || source.data.nodeKind === "video-reference")
+      .map((source, index) => ({ source, order: node.data.referenceAssignments?.[source.id]?.order ?? index }))
+      .sort((a, b) => a.order - b.order)
+      .map(({ source }) => source);
+    const drivingNode = assignedMedia.find((source) => source.data.nodeKind === "video-reference" && source.data.attachments.some((a) => a.kind === "video"));
+    const drivingAttachment = drivingNode?.data.attachments.find((a) => a.kind === "video");
+    if (!drivingNode || !drivingAttachment) {
+      updateNodeData(nodeId, { viggleStatus: "error", viggleError: "driving-video-required" });
+      setStatus(t("workflow.viggleNoDrivingVideo"));
+      return;
+    }
+    const characterPaths = assignedMedia.flatMap((source) => source.data.nodeKind === "image-reference"
+      ? source.data.attachments.filter((a) => a.kind === "image").map((a) => a.storedPath)
+      : []);
+    if (!characterPaths.length) {
+      updateNodeData(nodeId, { viggleStatus: "error", viggleError: "character-required" });
+      setStatus(t("workflow.viggleNoCharacter"));
+      return;
+    }
+    if (characterPaths.length > 10) {
+      updateNodeData(nodeId, { viggleStatus: "error", viggleError: "too-many-characters" });
+      setStatus(t("workflow.viggleTooManyCharacters"));
+      return;
+    }
+    const promptSource = connectedSources.find((item) => (item.data.nodeKind === "generic-prompt" && item.data.genericPromptText?.trim()) || ((item.data.nodeKind === "task" || !item.data.nodeKind) && item.data.body?.trim()));
+    const prompt = node.data.vigglePrompt?.trim() || promptSource?.data.genericPromptText?.trim() || promptSource?.data.body?.trim() || "";
+    const enhanceMode = node.data.viggleEnhanceMode || "planner";
+    updateNodeData(nodeId, { viggleStatus: "running", viggleError: undefined });
+    try {
+      const result = await window.scatter.runViggleRemake({
+        projectPath: project.path,
+        nodeId,
+        drivingVideoPath: drivingAttachment.storedPath,
+        drivingVideoDurationMs: drivingAttachment.durationMs,
+        characterImagePaths: characterPaths,
+        prompt,
+        enhanceMode,
+        watermark: Boolean(node.data.viggleWatermark)
+      });
+      if (!result.ok || !result.attachments.length) {
+        updateNodeData(nodeId, { viggleStatus: "error", viggleError: result.error || "generation-failed" });
+        setStatus(t("workflow.viggleFailed"));
+        return;
+      }
+      const latestCanvas = useScatterStore.getState();
+      if (latestCanvas.project?.path !== project.path) return;
+      const latestNode = latestCanvas.nodes.find((item) => item.id === nodeId && item.data.nodeKind === "viggle-remake");
+      if (!latestNode) return;
+      const runNumber = (latestNode.data.viggleRunCount || 0) + 1;
+      const connectedOutputs = latestCanvas.edges
+        .filter((edge) => edge.source === nodeId)
+        .map((edge) => latestCanvas.nodes.find((item) => item.id === edge.target))
+        .filter((item): item is ScatterNode => Boolean(item && item.data.nodeKind === "video-reference"));
+      const emptyOutputSlots = connectedOutputs.filter((item) => item.data.attachments.length === 0);
+      let nextNodes = [...latestCanvas.nodes];
+      let nextEdges = [...latestCanvas.edges];
+      let outputNode = emptyOutputSlots[0];
+      if (!outputNode) {
+        const position = findOpenPositionToRight({
+          x: latestNode.position.x + nodeBounds(latestNode).width + TASK_NODE_HORIZONTAL_GAP,
+          y: latestNode.position.y
+        }, nextNodes);
+        outputNode = createWorkflowNode("video-reference", position, `${t("workflow.videoNode")} · ${t("results.round", { round: runNumber })}`);
+        nextNodes.push(outputNode);
+      }
+      const attachment = result.attachments[0];
+      nextNodes = nextNodes.map((item) => item.id === outputNode!.id
+        ? { ...item, data: { ...item.data, title: item.data.title || t("workflow.videoNode"), mediaKind: "video" as const, attachments: [attachment], token: undefined, viggleGenerationNodeId: nodeId, viggleRunNumber: runNumber, viggleResultIndex: 1 } }
+        : item);
+      if (!nextEdges.some((edge) => edge.source === nodeId && edge.target === outputNode!.id)) {
+        nextEdges.push({ id: nanoid(), source: nodeId, target: outputNode.id });
+      }
+      nextNodes = nextNodes.map((item) => item.id === nodeId
+        ? { ...item, data: { ...item.data, viggleOutputNodeId: outputNode!.id, viggleRunCount: runNumber, viggleStatus: "completed" as const, viggleError: undefined, viggleJobId: result.jobId, viggleCostCredits: result.costCredits, viggleRunHistory: [...(latestNode.data.viggleRunHistory || []), { jobId: result.jobId || "", enhanceMode, costCredits: result.costCredits || 0, status: "ready" as const, createdAt: new Date().toISOString(), outputNodeId: outputNode!.id }] } }
+        : item);
+      commitCanvasChange({ nodes: nextNodes, edges: nextEdges });
+      setStatus(t("workflow.viggleCompleted"));
+    } catch {
+      updateNodeData(nodeId, { viggleStatus: "error", viggleError: "generation-failed" });
+      setStatus(t("workflow.viggleFailed"));
+    }
+  }, [commitCanvasChange, project, setStatus, t, updateNodeData]);
+
   const duplicateNode = useCallback(
     (nodeId: string) => {
       const source = nodes.find((node) => node.id === nodeId);
@@ -3270,6 +3388,12 @@ function App(): ReactElement {
             pixverseStatus: "idle" as const,
             pixverseError: undefined,
             pixverseOutputNodeId: undefined
+          } : {}),
+          ...(source.data.nodeKind === "viggle-remake" ? {
+            viggleStatus: "idle" as const,
+            viggleError: undefined,
+            viggleJobId: undefined,
+            viggleOutputNodeId: undefined
           } : {})
         }
       };
@@ -3296,6 +3420,106 @@ function App(): ReactElement {
     },
     [clearConnectionHoverTarget, commitCanvasChange, edges, nodes, normalizeReferenceNodes, selectedNodeId, setSelectedNodeId]
   );
+
+
+  const restoreHistoryVersionById = useCallback(async (versionId: string): Promise<void> => {
+    if (!project) return;
+    const document = await window.scatter.restoreHistoryVersion(project.path, versionId);
+    lastSavedDocumentKeyRef.current = documentContentKey(document.projectName, document.nodes, document.edges, document.groups ?? [], document.executionMode, document.modelLibrary ?? []);
+    setModelLibrary(document.modelLibrary ?? []);
+    setProjectDocument(project, { ...document, nodes: normalizeReferenceNodes(document.nodes, document.edges) });
+    setStatus(t("history.restored"));
+  }, [normalizeReferenceNodes, project, setProjectDocument, setStatus, t]);
+
+  const applyVigglePreset = useCallback((settings: VigglePresetSettings): void => {
+    const targetId = presetsNodeId || selectedNodeId;
+    if (!targetId) return;
+    updateNodeData(targetId, { viggleEnhanceMode: settings.enhanceMode, vigglePrompt: settings.prompt, viggleWatermark: settings.watermark, viggleStatus: "idle", viggleError: undefined });
+    setStatus(t("presets.applied"));
+  }, [presetsNodeId, selectedNodeId, setStatus, t, updateNodeData]);
+
+  const applyVigglePresetNew = useCallback((settings: VigglePresetSettings): void => {
+    if (!project || !isCanvasView) return;
+    const position = findOpenPositionNear(getVisibleCanvasCenterPosition(), nodes);
+    const node = createWorkflowNode("viggle-remake", position, t("workflow.viggleRemakeNode"));
+    node.data.viggleEnhanceMode = settings.enhanceMode;
+    node.data.vigglePrompt = settings.prompt;
+    node.data.viggleWatermark = settings.watermark;
+    commitCanvasChange({ nodes: [...nodes.map((item) => ({ ...item, selected: false })), { ...node, selected: true }] });
+    setSelectedNodeId(node.id);
+    setStatus(t("presets.applied"));
+  }, [commitCanvasChange, getVisibleCanvasCenterPosition, isCanvasView, nodes, project, setSelectedNodeId, setStatus, t]);
+
+  const pickMediaNodeForSelected = useCallback((mediaNodeId: string): void => {
+    if (!selectedNode || (selectedNode.data.nodeKind !== "viggle-remake" && selectedNode.data.nodeKind !== "pixverse-generation")) return;
+    if (edges.some((edge) => edge.source === mediaNodeId && edge.target === selectedNode.id)) return;
+    const nextEdges = [...edges, { id: nanoid(), source: mediaNodeId, target: selectedNode.id }];
+    commitCanvasChange({ nodes: normalizeReferenceNodes(nodes, nextEdges), edges: nextEdges });
+    setStatus(t("picker.picked"));
+  }, [commitCanvasChange, edges, nodes, normalizeReferenceNodes, selectedNode, setStatus, t]);
+
+  const pickModelForSelected = useCallback((item: ModelLibraryItem): void => {
+    if (!selectedNode || (selectedNode.data.nodeKind !== "viggle-remake" && selectedNode.data.nodeKind !== "pixverse-generation")) return;
+    const attachment: Attachment = { id: item.attachmentId, kind: "image", source: item.source === "generated" ? "generated" : "upload", originalName: item.originalName, storedPath: item.storedPath, relativePath: item.relativePath, fileUrl: item.fileUrl, mime: item.mime, size: item.size, createdAt: item.createdAt };
+    const position = findOpenPositionToRight({ x: selectedNode.position.x + nodeBounds(selectedNode).width + TASK_NODE_HORIZONTAL_GAP, y: selectedNode.position.y }, nodes);
+    const mediaNode = createWorkflowNode("image-reference", position, item.name);
+    mediaNode.data.attachments = [attachment];
+    const nextNodes = [...nodes, mediaNode];
+    const nextEdges = [...edges, { id: nanoid(), source: mediaNode.id, target: selectedNode.id }];
+    commitCanvasChange({ nodes: normalizeReferenceNodes(nextNodes, nextEdges), edges: nextEdges });
+    setStatus(t("picker.picked"));
+  }, [commitCanvasChange, edges, nodes, normalizeReferenceNodes, selectedNode, setStatus, t]);
+
+  const reuseResultNew = useCallback((generationNodeId: string): void => {
+    duplicateNode(generationNodeId);
+  }, [duplicateNode]);
+
+  const reuseResultCurrent = useCallback((generationNodeId: string): void => {
+    const source = nodes.find((node) => node.id === generationNodeId);
+    if (!source || !selectedNode) return;
+    const config = generationNodeConfig(source);
+    if (config.kind === "viggle" && selectedNode.data.nodeKind === "viggle-remake" && config.viggle) {
+      updateNodeData(selectedNode.id, { viggleEnhanceMode: config.viggle.enhanceMode, vigglePrompt: config.viggle.prompt, viggleWatermark: config.viggle.watermark, viggleStatus: "idle", viggleError: undefined });
+      setStatus(t("presets.applied"));
+    } else if (config.kind === "pixverse" && selectedNode.data.nodeKind === "pixverse-generation" && config.pixverse) {
+      updateNodeData(selectedNode.id, { pixverseMode: config.pixverse.mode, pixverseModel: config.pixverse.model, pixverseSettings: config.pixverse.settings, pixverseStatus: "idle", pixverseError: undefined });
+      setStatus(t("presets.applied"));
+    }
+  }, [nodes, selectedNode, setStatus, t, updateNodeData]);
+
+  const saveResultAsModel = useCallback((item: GeneratedResultItem): void => {
+    if (item.kind !== "image") return;
+    setModelLibrary((current) => {
+      if (current.some((entry) => entry.attachmentId === item.attachment.id)) return current;
+      return [...current, { id: nanoid(), attachmentId: item.attachment.id, name: item.attachment.originalName, tags: [], source: item.attachment.source === "generated" ? "generated" : "upload", originalName: item.attachment.originalName, storedPath: item.attachment.storedPath, relativePath: item.attachment.relativePath, fileUrl: item.attachment.fileUrl, mime: item.attachment.mime, size: item.attachment.size, createdAt: item.attachment.createdAt }];
+    });
+    setStatus(t("results.savedAsModel"));
+  }, [setStatus, t]);
+
+  const uploadModelImages = useCallback((): void => {
+    if (!project) return;
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/*";
+    input.multiple = true;
+    input.onchange = async () => {
+      if (!input.files?.length) return;
+      const saved = await window.scatter.saveAttachments(project.path, await filesToInputs(input.files, "upload"));
+      setModelLibrary((current) => [...current, ...saved.filter((a) => a.kind === "image").map((a) => ({ id: nanoid(), attachmentId: a.id, name: a.originalName, tags: [], source: (a.source === "generated" ? "generated" : "upload") as ModelLibraryItem["source"], originalName: a.originalName, storedPath: a.storedPath, relativePath: a.relativePath, fileUrl: a.fileUrl, mime: a.mime, size: a.size, createdAt: a.createdAt }))]);
+    };
+    input.click();
+  }, [project]);
+
+  const renameModelItem = useCallback((id: string, name: string, tags: string[]): void => {
+    setModelLibrary((current) => current.map((item) => item.id === id ? { ...item, name: name.trim() || item.name, tags } : item));
+  }, []);
+
+  const deleteModelItem = useCallback((id: string): void => {
+    setModelLibrary((current) => current.filter((item) => item.id !== id));
+  }, []);
+
+  const openResultsView = useCallback((): void => { setActiveView("results"); setDrawer(null); }, [setDrawer]);
+  const openModelsView = useCallback((): void => { setActiveView("models"); setDrawer(null); }, [setDrawer]);
 
   const deleteSelectedEdges = useCallback(() => {
     if (!selectedEdgeIds.length) return;
@@ -3917,13 +4141,16 @@ function App(): ReactElement {
       runReplicationNode,
       runDepthConversion,
       runPixverseGeneration,
+      runViggleRemake,
+      openNodeDetail: (nodeId: string) => { setSelectedNodeId(nodeId); setDrawer("node"); },
+      openVigglePresets: (nodeId: string) => { setPresetsNodeId(nodeId); setPresetsOpen(true); },
       updateReferenceAlias,
       updateReferencePurpose,
       updateReferenceRole,
       moveReference,
       unlinkReference
     });
-  }, [addFilesToNode, beginHistoryTransaction, chooseFilesForNode, commitHistoryTransaction, createConnectedNode, deleteNode, duplicateNode, moveReference, removeAttachment, replaceFilesForNode, runDepthConversion, runNode, runPromptNode, runReplicationNode, runPixverseGeneration, unlinkReference, updateNodeData, updateReferenceAlias, updateReferencePurpose, updateReferenceRole, updateReplicationScope]);
+  }, [addFilesToNode, beginHistoryTransaction, chooseFilesForNode, commitHistoryTransaction, createConnectedNode, deleteNode, duplicateNode, moveReference, removeAttachment, replaceFilesForNode, runDepthConversion, runNode, runPromptNode, runReplicationNode, runPixverseGeneration, runViggleRemake, setDrawer, setSelectedNodeId, unlinkReference, updateNodeData, updateReferenceAlias, updateReferencePurpose, updateReferenceRole, updateReplicationScope]);
 
   const onNodesChange = useCallback(
     (changes: NodeChange<ScatterNode>[]) => {
@@ -4697,6 +4924,10 @@ function App(): ReactElement {
       void runPixverseGeneration(selectedNode.id);
       return;
     }
+    if (selectedNode.data.nodeKind === "viggle-remake") {
+      void runViggleRemake(selectedNode.id);
+      return;
+    }
     if (selectedNode.data.nodeKind === "generic-prompt") {
       void runPromptNode(selectedNode.id);
       return;
@@ -4711,7 +4942,11 @@ function App(): ReactElement {
     }
     setTaskRunModeOverride({ nodeId: selectedNode.id, mode: "flow" });
     void runNode(selectedNode.id, "flow");
-  }, [isCanvasView, runDepthConversion, runNode, runPixverseGeneration, runPromptNode, runReplicationNode, selectedNode, setStatus, t]);
+  }, [isCanvasView, runDepthConversion, runNode, runPixverseGeneration, runViggleRemake, runPromptNode, runReplicationNode, selectedNode, setStatus, t]);
+
+  useEffect(() => {
+    if (selectedNodeId && isCanvasView) setDrawer("node");
+  }, [selectedNodeId, isCanvasView, setDrawer]);
 
   const fitCanvas = useCallback(() => {
     if (!isCanvasView) return;
@@ -5005,10 +5240,15 @@ function App(): ReactElement {
         recentProjects={recentProjects}
         activePath={isCanvasView ? project?.path : undefined}
         achievementsActive={isAchievementsView}
+        resultsActive={isResultsView}
+        modelsActive={isModelsView}
         collapsed={sidebarCollapsed}
         onCreateProject={createProject}
         onCreateReplicationDemo={() => void createReplicationDemo()}
         onOpenAchievements={openAchievements}
+        onOpenResults={openResultsView}
+        onOpenModels={openModelsView}
+        onOpenHistory={() => setHistoryOpen(true)}
         onOpenRecent={(projectPath) => void openRecentProject(projectPath)}
         onOpenSearch={() => setSearchOpen(true)}
         onOpenSettings={openSettingsDialog}
@@ -5017,7 +5257,7 @@ function App(): ReactElement {
       />
       <section className="workspace">
         <Topbar
-          activeDrawer={isCanvasView ? drawer : null}
+          activeDrawer={isCanvasView ? (drawer === "node" ? null : drawer) : null}
           canOpenMarkdown={isCanvasView && Boolean(selectedNode)}
           canRun={isCanvasView && Boolean(selectedNode) && !previewOnly}
           sidebarCollapsed={sidebarCollapsed}
@@ -5044,6 +5284,10 @@ function App(): ReactElement {
         >
           {isAchievementsView ? (
             <AchievementsWall achievementState={achievementState} />
+          ) : isResultsView && project ? (
+            <ResultsLibrary nodes={nodes} onReuseNew={reuseResultNew} onReuseCurrent={reuseResultCurrent} onSaveAsModel={saveResultAsModel} />
+          ) : isModelsView && project ? (
+            <ModelLibrary items={modelLibrary} onUpload={uploadModelImages} onRename={renameModelItem} onDelete={deleteModelItem} onUse={pickModelForSelected} />
           ) : project ? (
             <>
               <div
@@ -5336,7 +5580,8 @@ function App(): ReactElement {
                           ["role-binding", t("workflow.roleBindingNode")],
                           ["reference-binding", t("workflow.referenceBindingNode")],
                           ["depth-conversion", t("workflow.depthNode")],
-                          ["pixverse-generation", t("workflow.pixverseGenerationNode")]
+                          ["pixverse-generation", t("workflow.pixverseGenerationNode")],
+                          ["viggle-remake", t("workflow.viggleRemakeNode")]
                         ] as Array<[WorkflowNodeKind, string]>).map(([kind, label]) => (
                           <RadixDropdownMenu.Item key={kind} className="workflow-node-menu-item" onSelect={() => addNode(kind)}>{label}</RadixDropdownMenu.Item>
                         ))}
@@ -5481,6 +5726,17 @@ function App(): ReactElement {
                 currentRunMode={selectedRunMode}
                 onSelectNode={focusCanvasNode}
                 onRunNode={runNode}
+                onRunNodeDetail={(nodeId) => {
+                  const target = nodes.find((n) => n.id === nodeId);
+                  if (target?.data.nodeKind === "viggle-remake") void runViggleRemake(nodeId);
+                  else if (target?.data.nodeKind === "pixverse-generation") void runPixverseGeneration(nodeId);
+                  else runNode(nodeId, "flow");
+                }}
+                onOpenPresets={(nodeId) => { setPresetsNodeId(nodeId); setPresetsOpen(true); }}
+                onPickMediaNode={pickMediaNodeForSelected}
+                onPickModel={pickModelForSelected}
+                modelLibrary={modelLibrary}
+                onClose={() => setDrawer(null)}
               />
             </>
           ) : (
@@ -5503,6 +5759,18 @@ function App(): ReactElement {
         onOpenChange={handleSettingsOpenChange}
         onPreview={previewSettingsValues}
         onSave={handleSaveSettings}
+      />
+      <HistoryDialog open={historyOpen} projectPath={project?.path ?? null} onOpenChange={setHistoryOpen} onRestore={restoreHistoryVersionById} />
+      <VigglePresetsDialog
+        open={presetsOpen}
+        currentSettings={{
+          enhanceMode: nodes.find((n) => n.id === presetsNodeId)?.data.viggleEnhanceMode || "planner",
+          prompt: nodes.find((n) => n.id === presetsNodeId)?.data.vigglePrompt || "",
+          watermark: Boolean(nodes.find((n) => n.id === presetsNodeId)?.data.viggleWatermark)
+        }}
+        onOpenChange={setPresetsOpen}
+        onApply={applyVigglePreset}
+        onApplyNew={applyVigglePresetNew}
       />
       <AssistantProviderPreferenceDialog
         assistantProvider={assistantProvider}

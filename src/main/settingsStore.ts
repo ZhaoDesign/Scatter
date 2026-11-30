@@ -209,3 +209,58 @@ export async function readGeminiApiKey(): Promise<string | null> {
     throw new GeminiKeyUnavailableError();
   }
 }
+
+/** Viggle key: same safeStorage pattern as Gemini, separate file, presence-only status. */
+const viggleKeyFileName = "viggle-api.key";
+const viggleKeyTempFileName = "viggle-api.key.tmp";
+const minViggleKeyLength = 8;
+const maxViggleKeyLength = 512;
+function viggleKeyPath(): string { return path.join(app.getPath("userData"), viggleKeyFileName); }
+export function viggleEncryptionAvailable(): boolean { return geminiEncryptionAvailable(); }
+export class ViggleKeyUnavailableError extends Error {
+  constructor() { super("Viggle API key storage is unavailable."); this.name = "ViggleKeyUnavailableError"; }
+}
+export async function getViggleApiKeyStatus(): Promise<GeminiApiKeyStatus> {
+  const encryptionAvailable = geminiEncryptionAvailable();
+  const filePath = viggleKeyPath();
+  if (!existsSync(filePath)) return { configured: false, encryptionAvailable };
+  try { const info = await stat(filePath); return { configured: true, encryptionAvailable, updatedAt: info.mtime.toISOString() }; }
+  catch { return { configured: false, encryptionAvailable }; }
+}
+export async function setViggleApiKey(rawKey: string): Promise<GeminiApiKeyResult> {
+  const key = typeof rawKey === "string" ? rawKey.trim() : "";
+  if (!key || key.length < minViggleKeyLength || key.length > maxViggleKeyLength || /[\s\u0000-\u001f]/.test(key)) {
+    return { ok: false, status: { configured: false, encryptionAvailable: geminiEncryptionAvailable() }, error: "invalid-key" };
+  }
+  if (!geminiEncryptionAvailable()) return { ok: false, status: { configured: false, encryptionAvailable: geminiEncryptionAvailable() }, error: "encryption-unavailable" };
+  const userDataPath = app.getPath("userData");
+  const filePath = viggleKeyPath();
+  const tempPath = path.join(userDataPath, viggleKeyTempFileName);
+  try {
+    await mkdir(userDataPath, { recursive: true });
+    const encrypted = safeStorage.encryptString(key);
+    await writeFile(tempPath, encrypted, { mode: 0o600 });
+    await chmod(tempPath, 0o600);
+    await rename(tempPath, filePath);
+    return { ok: true, status: await getViggleApiKeyStatus() };
+  } catch {
+    await rm(tempPath, { force: true }).catch(() => undefined);
+    return { ok: false, status: { configured: existsSync(filePath), encryptionAvailable: true }, error: "storage-failed" };
+  }
+}
+export async function clearViggleApiKey(): Promise<GeminiApiKeyResult> {
+  try {
+    await rm(viggleKeyPath(), { force: true });
+    await rm(path.join(app.getPath("userData"), viggleKeyTempFileName), { force: true }).catch(() => undefined);
+    return { ok: true, status: await getViggleApiKeyStatus() };
+  } catch {
+    return { ok: false, status: { configured: true, encryptionAvailable: geminiEncryptionAvailable() }, error: "removal-failed" };
+  }
+}
+export async function readViggleApiKey(): Promise<string | null> {
+  const filePath = viggleKeyPath();
+  if (!existsSync(filePath)) return null;
+  if (!geminiEncryptionAvailable()) throw new ViggleKeyUnavailableError();
+  try { const encrypted = await readFile(filePath); return safeStorage.decryptString(encrypted); }
+  catch { throw new ViggleKeyUnavailableError(); }
+}

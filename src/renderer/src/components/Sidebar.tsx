@@ -9,10 +9,15 @@ interface SidebarProps {
   recentProjects: ScatterProjectInfo[];
   activePath?: string;
   achievementsActive?: boolean;
+  resultsActive?: boolean;
+  modelsActive?: boolean;
   collapsed?: boolean;
   onCreateProject: () => void;
   onCreateReplicationDemo: () => void;
   onOpenAchievements: () => void;
+  onOpenResults?: () => void;
+  onOpenModels?: () => void;
+  onOpenHistory?: () => void;
   onOpenRecent: (projectPath: string) => void;
   onOpenSearch: () => void;
   onOpenSettings: () => void;
@@ -42,10 +47,15 @@ export function Sidebar({
   recentProjects,
   activePath,
   achievementsActive = false,
+  resultsActive = false,
+  modelsActive = false,
   collapsed = false,
   onCreateProject,
   onCreateReplicationDemo,
   onOpenAchievements,
+  onOpenResults,
+  onOpenModels,
+  onOpenHistory,
   onOpenRecent,
   onOpenSearch,
   onOpenSettings,
@@ -149,6 +159,18 @@ export function Sidebar({
         >
           <Icon name="lightbulb-glow" size={16} />
           <span className="sidebar-action-label">{t("sidebar.achievements")}</span>
+        </button>
+        <button className={`sidebar-action-item ${resultsActive ? "is-selected" : ""}`} type="button" aria-pressed={resultsActive} onClick={onOpenResults}>
+          <Icon name="image-square" size={16} />
+          <span className="sidebar-action-label">{t("sidebar.results")}</span>
+        </button>
+        <button className={`sidebar-action-item ${modelsActive ? "is-selected" : ""}`} type="button" aria-pressed={modelsActive} onClick={onOpenModels}>
+          <Icon name="notebook-narrow" size={16} />
+          <span className="sidebar-action-label">{t("sidebar.models")}</span>
+        </button>
+        <button className="sidebar-action-item" type="button" onClick={onOpenHistory}>
+          <Icon name="tasks" size={16} />
+          <span className="sidebar-action-label">{t("sidebar.history")}</span>
         </button>
         <button className="sidebar-action-item" type="button" onClick={onOpenSettings}>
           <Icon name="settings-cog" size={16} />

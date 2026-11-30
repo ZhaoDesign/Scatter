@@ -5496,6 +5496,132 @@ button.achievement-card.is-unlocked:focus-visible {
   flex-shrink: 1;
 }
 
+.right-drawer.is-node.is-open {
+  flex-basis: 360px;
+  min-width: 320px;
+}
+
+.node-detail-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0;
+  overflow-y: auto;
+}
+
+.node-detail-pane p {
+  margin: 0;
+  color: var(--color-text);
+}
+
+.results-library {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px;
+  overflow-y: auto;
+}
+
+.results-library-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.results-library-header h2 {
+  margin: 0;
+}
+
+.results-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.results-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--color-border-divider);
+  border-radius: var(--radius-md);
+  background: var(--color-background-input);
+  color: var(--color-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.results-card img,
+.results-card video {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+  background: var(--color-background);
+}
+
+.results-card-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.results-card-meta {
+  color: var(--color-text-muted);
+  font-size: var(--text-12);
+}
+
+.results-detail-media {
+  width: 100%;
+  max-height: 60vh;
+  object-fit: contain;
+  border-radius: var(--radius-md);
+  background: var(--color-background);
+}
+
+.media-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.media-filter-select,
+.media-filter-date,
+.media-filter-search {
+  padding: 6px 8px;
+  border: 1px solid var(--color-border-divider);
+  border-radius: var(--radius-md);
+  background: var(--color-background-input);
+  color: var(--color-text);
+  font-size: var(--text-14);
+}
+
+.media-filter-search {
+  min-width: 160px;
+  flex: 1 1 160px;
+}
+
+.media-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.media-picker h4 {
+  margin: 8px 0 0;
+}
+
+.history-version-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--color-border-divider);
+}
+
 .right-drawer.is-tasks.is-open {
   flex-basis: 288px;
 }

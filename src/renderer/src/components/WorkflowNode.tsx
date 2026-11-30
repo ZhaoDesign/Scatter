@@ -34,7 +34,8 @@ const kindLabel: Record<WorkflowNodeKind, string> = {
   "reference-binding": "参考绑定",
   "role-binding": "角色绑定",
   "depth-conversion": "深度视频转换",
-  "pixverse-generation": "PixVerse CLI 生成"
+  "pixverse-generation": "PixVerse CLI 生成",
+  "viggle-remake": "Viggle Remake"
 };
 
 function ReplicationWorkflowNode({ id, data, selected }: Props): ReactElement {
@@ -376,7 +377,7 @@ function NodeShell({ id, data, selected, children, icon = "tasks", status, onRun
   const suppressConnectButtonClickRef = useRef(false);
   const hasParent = useScatterStore((state) => state.edges.some((edge) => edge.target === id));
   const hasChild = useScatterStore((state) => state.edges.some((edge) => edge.source === id));
-  const acceptsMultipleInputs = data.nodeKind === "pixverse-generation" || data.nodeKind === "replication-comparison";
+  const acceptsMultipleInputs = data.nodeKind === "pixverse-generation" || data.nodeKind === "viggle-remake" || data.nodeKind === "replication-comparison";
   const handleConnectButtonMouseDown = (side: ConnectedNodeSide) => (event: ReactMouseEvent<HTMLButtonElement>): void => {
     if (event.button !== 0) return;
     const startX = event.clientX;
@@ -1091,6 +1092,62 @@ function PixverseGenerationNode({ id, data, selected }: Props): ReactElement {
   );
 }
 
+function ViggleRemakeNode({ id, data, selected }: Props): ReactElement {
+  const { t } = useI18n();
+  const nodes = useScatterStore((state) => state.nodes);
+  const edges = useScatterStore((state) => state.edges);
+  const connectedSources = edges
+    .filter((edge) => edge.target === id && !edge.targetHandle)
+    .map((edge) => nodes.find((node) => node.id === edge.source))
+    .filter((node): node is ScatterNode => Boolean(node));
+  const referenceAssignments = data.referenceAssignments || {};
+  const connectedMediaNodes = connectedSources
+    .filter((node) => node.data.nodeKind === "image-reference" || node.data.nodeKind === "video-reference")
+    .map((node, index) => ({ node, order: referenceAssignments[node.id]?.order ?? index }))
+    .sort((a, b) => a.order - b.order)
+    .map(({ node }) => node);
+  const drivingNode = connectedMediaNodes.find((node) => node.data.nodeKind === "video-reference" && node.data.attachments.some((a) => a.kind === "video"));
+  const characterNodes = connectedMediaNodes.filter((node) => node.data.nodeKind === "image-reference" && node.data.attachments.some((a) => a.kind === "image"));
+  const promptSource = connectedSources.find((node) => (node.data.nodeKind === "generic-prompt" && node.data.genericPromptText?.trim()) || ((node.data.nodeKind === "task" || !node.data.nodeKind) && node.data.body?.trim()));
+  const prompt = data.vigglePrompt ?? promptSource?.data.genericPromptText?.trim() ?? promptSource?.data.body?.trim() ?? "";
+  const enhanceMode = data.viggleEnhanceMode || "planner";
+  const rate = enhanceMode === "normal" ? 1 : enhanceMode === "agent" ? 10 : 5;
+  const drivingDurationMs = drivingNode?.data.attachments.find((a) => a.kind === "video")?.durationMs;
+  const cost = drivingDurationMs ? Math.max(1, Math.ceil(drivingDurationMs / 1000)) * rate : null;
+  const status = data.viggleStatus === "running" ? t("workflow.viggleRunning") : data.viggleStatus === "completed" ? t("workflow.viggleCompleted") : data.viggleStatus === "error" ? t("workflow.viggleFailed") : undefined;
+  const errorKey = data.viggleError ? (`workflow.viggleError.${data.viggleError}` as "workflow.viggleError.generation-failed") : null;
+  return (
+    <NodeShell id={id} data={data} selected={selected} icon="video" status={status} onRun={() => void taskNodeActions?.runViggleRemake?.(id)} runDisabled={data.viggleStatus === "running"} runLabel={t("workflow.viggleRun")}>
+      <div className="workflow-pixverse-content nodrag">
+        <div className="workflow-pixverse-controls">
+          <DepthSettingSelect label={t("workflow.viggleEnhanceMode")} value={enhanceMode} onChange={(value) => taskNodeActions?.updateNodeData(id, { viggleEnhanceMode: value as "normal" | "planner" | "agent" })} options={[
+            { value: "normal", label: `${t("workflow.viggleEnhanceNormal")} · ${t("workflow.viggleEnhanceNormalHint")}` },
+            { value: "planner", label: `${t("workflow.viggleEnhancePlanner")} · ${t("workflow.viggleEnhancePlannerHint")}` },
+            { value: "agent", label: `${t("workflow.viggleEnhanceAgent")} · ${t("workflow.viggleEnhanceAgentHint")}` }
+          ]} />
+          <Switch label={t("workflow.viggleWatermark")} checked={Boolean(data.viggleWatermark)} onCheckedChange={(checked) => taskNodeActions?.updateNodeData(id, { viggleWatermark: checked })} />
+        </div>
+        <label className="workflow-pixverse-prompt-label" htmlFor={`viggle-prompt-${id}`}>{t("workflow.vigglePrompt")}</label>
+        <AutoResizeTextarea nodeId={id} id={`viggle-prompt-${id}`} className="workflow-pixverse-prompt nodrag nowheel" value={prompt} placeholder={t("workflow.vigglePromptPlaceholder")} onChange={(event) => taskNodeActions?.updateNodeData(id, { vigglePrompt: event.currentTarget.value, viggleStatus: "idle", viggleError: undefined })} />
+        <section className="workflow-pixverse-inputs" aria-label={t("workflow.viggleDrivingVideo")}>
+          <strong>{t("workflow.viggleDrivingVideo")}</strong>
+          <small>{drivingNode ? drivingNode.data.attachments.find((a) => a.kind === "video")?.originalName || drivingNode.data.title : t("workflow.viggleNoDrivingVideo")}</small>
+          <strong>{t("workflow.viggleCharacters")} ({characterNodes.length}/10)</strong>
+          {characterNodes.length ? characterNodes.map((node, index) => <small key={node.id}>{`Character${index + 1} · ${node.data.attachments.find((a) => a.kind === "image")?.originalName || node.data.title}`}</small>) : <small>{t("workflow.viggleNoCharacter")}</small>}
+        </section>
+        {cost !== null ? <p className="workflow-node-intro">{t("workflow.viggleCostEstimate", { credits: cost })}</p> : null}
+        {data.viggleJobId ? <p className="workflow-node-intro">{t("workflow.viggleJobId")}: {data.viggleJobId}</p> : null}
+        {data.viggleCostCredits !== undefined ? <p className="workflow-node-intro">{t("workflow.viggleCost", { credits: data.viggleCostCredits })}</p> : null}
+        {errorKey ? <p className="workflow-error" role="alert">{t(errorKey)}</p> : null}
+        <div className="workflow-pixverse-actions">
+          <button className="workflow-replace-button nodrag" type="button" onClick={() => taskNodeActions?.openNodeDetail?.(id)}>{t("drawer.openNodeDetail")}</button>
+          <button className="workflow-replace-button nodrag" type="button" onClick={() => taskNodeActions?.openVigglePresets?.(id)}>{t("presets.manage")}</button>
+        </div>
+      </div>
+    </NodeShell>
+  );
+}
+
 function RoleBindingNode({ id, data, selected }: Props): ReactElement {
   const { t } = useI18n();
   return <NodeShell id={id} data={data} selected={selected} icon="members"><p className="workflow-node-intro">{t("workflow.roleIntro")}</p><div className="workflow-role-fields"><label>{t("workflow.roleName")}<input className="nodrag" value={data.title} onChange={(event) => taskNodeActions?.updateNodeData(id, { title: event.currentTarget.value })} /></label><label className="workflow-field-row"><Handle type="target" position={Position.Left} id="field:appearance" className="workflow-field-handle workflow-field-handle-left" />{t("workflow.appearance")}<input className="nodrag" value={data.referenceFields?.appearance || t("workflow.followTarget")} onChange={(event) => taskNodeActions?.updateNodeData(id, { referenceFields: { ...(data.referenceFields || {}), appearance: event.currentTarget.value } })} /><Handle type="source" position={Position.Right} id="field:appearance" className="workflow-field-handle workflow-field-handle-right" /></label><label className="workflow-field-row"><Handle type="target" position={Position.Left} id="field:outfit" className="workflow-field-handle workflow-field-handle-left" />{t("workflow.outfit")}<input className="nodrag" value={data.referenceFields?.outfit || t("workflow.followTarget")} onChange={(event) => taskNodeActions?.updateNodeData(id, { referenceFields: { ...(data.referenceFields || {}), outfit: event.currentTarget.value } })} /><Handle type="source" position={Position.Right} id="field:outfit" className="workflow-field-handle workflow-field-handle-right" /></label></div></NodeShell>;
@@ -1106,6 +1163,7 @@ function WorkflowNodeComponent(props: Props): ReactElement {
   if (kind === "role-binding") return <RoleBindingNode {...props} />;
   if (kind === "depth-conversion") return <DepthConversionNode {...props} />;
   if (kind === "pixverse-generation") return <PixverseGenerationNode {...props} />;
+  if (kind === "viggle-remake") return <ViggleRemakeNode {...props} />;
   return <MediaNode {...props} />;
 }
 

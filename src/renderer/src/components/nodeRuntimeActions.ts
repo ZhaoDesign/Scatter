@@ -20,6 +20,9 @@ export interface NodeRuntimeActions {
   runReplicationNode?: (nodeId: string) => Promise<void>;
   runDepthConversion?: (nodeId: string) => Promise<void>;
   runPixverseGeneration?: (nodeId: string) => Promise<void>;
+  runViggleRemake?: (nodeId: string) => Promise<void>;
+  openNodeDetail?: (nodeId: string) => void;
+  openVigglePresets?: (nodeId: string) => void;
   /** Update the alias for a connected material within this task; syncs body tokens. */
   updateReferenceAlias: (nodeId: string, mediaNodeId: string, alias: string) => void;
   /** Update the purpose/usage note for a connected material within this task. */

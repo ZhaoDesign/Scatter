@@ -1,5 +1,5 @@
 import { app, clipboard, dialog, nativeImage } from "electron";
-import { mkdir, readFile, writeFile, copyFile, stat, lstat, rm } from "node:fs/promises";
+import { mkdir, readFile, writeFile, copyFile, stat, lstat, rm, readdir } from "node:fs/promises";
 import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -7,6 +7,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type {
   Attachment,
+  HistoryVersion,
   AttachmentInput,
   GeminiSupportedImageMime,
   OpenProjectResult,
@@ -454,6 +455,66 @@ export async function openKnownProject(projectPath: string): Promise<OpenProject
   return { project, document };
 }
 
+
+const historyDirName = "history";
+const maxHistoryVersions = 20;
+function historyDirectory(projectPath: string): string { return path.join(scatterPath(projectPath), historyDirName); }
+function historyFileName(version: HistoryVersion): string { return `${version.createdAt.replace(/[:.]/g, "-")}-${version.id}.json`; }
+function documentFingerprint(document: ScatterDocument): string {
+  return JSON.stringify({ nodes: document.nodes, edges: document.edges });
+}
+export async function listHistoryVersions(projectPath: string): Promise<HistoryVersion[]> {
+  if (!isProjectRootAvailable(projectPath)) return [];
+  const dir = historyDirectory(projectPath);
+  if (!existsSync(dir)) return [];
+  const versions: HistoryVersion[] = [];
+  for (const name of await readdir(dir)) {
+    if (!name.endsWith(".json")) continue;
+    try {
+      const raw = await readFile(path.join(dir, name), "utf8");
+      const parsed = JSON.parse(raw) as { version: HistoryVersion; document: ScatterDocument };
+      if (parsed?.version?.id) versions.push(parsed.version);
+    } catch { /* skip corrupt snapshot */ }
+  }
+  return versions.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, maxHistoryVersions);
+}
+export async function restoreHistoryVersion(projectPath: string, versionId: string): Promise<ScatterDocument> {
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(versionId)) throw new Error("Invalid history version.");
+  const dir = historyDirectory(projectPath);
+  const versions = await listHistoryVersions(projectPath);
+  const version = versions.find((v) => v.id === versionId);
+  if (!version) throw new Error("History version not found.");
+  const filePath = path.join(dir, historyFileName(version));
+  const parsed = JSON.parse(await readFile(filePath, "utf8")) as { document: ScatterDocument };
+  if (!parsed?.document) throw new Error("History version is corrupt.");
+  // Restoring writes the snapshot as the new current document; saveDocument
+  // snapshots the pre-restore document first, so rollback is itself undoable.
+  return saveDocument(projectPath, parsed.document);
+}
+async function snapshotHistoryIfChanged(projectPath: string, next: ScatterDocument): Promise<void> {
+  try {
+    const docPath = documentPath(projectPath);
+    if (!existsSync(docPath)) return;
+    const previous = JSON.parse(await readFile(docPath, "utf8")) as ScatterDocument;
+    if (documentFingerprint(previous) === documentFingerprint(next)) return;
+    const dir = historyDirectory(projectPath);
+    await mkdir(dir, { recursive: true });
+    const version: HistoryVersion = {
+      id: randomUUID(),
+      label: previous.projectName || projectNameFromPath(projectPath),
+      createdAt: previous.updatedAt || now(),
+      nodeCount: (previous.nodes || []).length,
+      edgeCount: (previous.edges || []).length,
+      nodeTitles: (previous.nodes || []).map((n) => n.data.title || "").filter(Boolean).slice(0, 20)
+    };
+    await writeFile(path.join(dir, historyFileName(version)), JSON.stringify({ version, document: previous }, null, 2), "utf8");
+    const versions = await listHistoryVersions(projectPath);
+    for (const old of versions.slice(maxHistoryVersions)) {
+      await rm(path.join(dir, historyFileName(old)), { force: true }).catch(() => undefined);
+    }
+  } catch { /* history is best-effort; never block saving */ }
+}
+
 export async function saveDocument(projectPath: string, document: ScatterDocument): Promise<ScatterDocument> {
   if (!isProjectRootAvailable(projectPath)) {
     const settings = await getSettings();
@@ -466,6 +527,7 @@ export async function saveDocument(projectPath: string, document: ScatterDocumen
     projectName: document.projectName || projectNameFromPath(projectPath)
   };
   await mkdir(scatterPath(projectPath), { recursive: true });
+  await snapshotHistoryIfChanged(projectPath, next);
   await writeFile(documentPath(projectPath), JSON.stringify(next, null, 2), "utf8");
   await upsertRecentProject({
     name: next.projectName,

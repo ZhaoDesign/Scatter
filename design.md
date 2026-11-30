@@ -305,6 +305,15 @@ npm run dist:win:publish
 
 `npm run dist:mac` 会先构建应用，再通过 Electron Builder 生成 macOS universal `.dmg` 和 `.zip` 安装产物，输出目录为 `release/`。`npm run dist:win` 生成 Windows x64 NSIS 安装包。`npm run dist:mac:publish` 和 `npm run dist:win:publish` 会发布到 `Niall-Young/Scatter` 的 GitHub Releases，需要 `GH_TOKEN`；`.github/workflows/release.yml` 会在 `v*.*.*` tag 或手动触发时用 Windows runner 发布 draft release；云端 macOS job 仅在 `APPLE_SIGNING_ENABLED=true` 且已配置证书和公证 secrets 时运行。macOS 默认在本机执行 `APPLE_KEYCHAIN_PROFILE=Asky npm run dist:mac`，使用 `Developer ID Application: Niall Young (V8GVW783CK)` 签名和 hardened runtime，Electron Builder 自动公证并装订应用票据，afterSign 校验签名和票据。DMG 对外发布前也需公证、装订，并重新生成对应 blockmap 和更新元数据。具体凭据配置见 README 发布章节。当前 Windows 发布没有代码签名证书，用户可能看到 SmartScreen 或未知发布者提示。
 
+## Viggle Remake / 结果库 / 模特图库（v5.1.26 之后新增）
+
+- Viggle Remake 节点（`viggle-remake`）：主进程 `src/main/viggleRemake.ts` 调 `POST https://apis.viggle.ai/v1/videos`（multipart，驱动视频 + 1–10 张角色图），`enhance_mode` 为 normal（5–16s，1 积分/秒）/ planner（默认，5–16s，5 积分/秒）/ agent（5–60s，10 积分/秒），不发 quality/duration/resolution/seed；轮询 `GET /v1/videos/{anim_id}` 每 5 秒直至 ready/failed/cancelled，结果下载后存为项目生成附件（`source: "generated"`）。密钥用 `viggle-api.key` 经 safeStorage 加密存本机，只在主进程读取，renderer 只见是否已配置；余额走 `GET /v1/credits`。预设只存设置（enhanceMode/prompt/watermark），不存素材路径，存于 userData `viggle-presets.json`。
+- 右侧节点详情抽屉：`RightDrawer` 的 drawer 类型增加 `"node"`，选中节点即打开，含 输入/结果/详情/追踪 四个 Tab；Viggle/PixVerse 节点在 输入 Tab 内嵌快捷选素材（三栏：已生成/已上传/模特图库），点一下即把对应素材节点连入当前节点（模特图无节点时新建一个 image-reference 节点复用同一 Attachment，不复制文件）。
+- 历史版本：`saveDocument` 时节点/连线变化才在 `.scatter/history/` 写一份快照（最多 20 份，最新保留），回退前先快照当前版本，因此回退本身可再回退；IPC 为 `listHistory` / `restoreHistory`。
+- 结果库（左侧栏独立视图）：列出本项目所有 `source === "generated"` 的附件（PixVerse + Viggle），按图片/视频分栏，点开大图/大播放器并展示参考素材；“复用配置”把该次生成节点配置复制到新节点或当前选中的同类节点，不复制素材路径。
+- 模特图库：角色/模特参考图，来源为上传/已生成/从结果“存为模特图”，元数据存项目文档 `modelLibrary` 字段，文件仍在 `.scatter/assets`；可起名/打标签/删除。
+- 统一筛选：结果库、模特图库、快捷选素材共用 `src/renderer/src/lib/mediaFilters.ts`——来源（历史生成/历史上传）、图片/视频分栏、时间（不限/最近 7 天/30 天/3 个月/自定义起止日期，按 `createdAt` 过滤）、名称模糊搜、时间倒序/正序，全部可叠加。
+
 ## 已知后续项
 
 - 保存和恢复 React Flow viewport。

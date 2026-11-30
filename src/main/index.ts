@@ -17,7 +17,9 @@ import {
   saveAttachments,
   saveClipboardFiles,
   saveClipboardImage,
-  saveDocument
+  saveDocument,
+  listHistoryVersions,
+  restoreHistoryVersion
 } from "./projectStore";
 import { getAchievements, recordUsageToday, unlockAchievement } from "./achievementStore";
 import {
@@ -37,7 +39,10 @@ import {
   getSettings,
   readGeminiApiKey,
   saveSettings,
-  setGeminiApiKey
+  setGeminiApiKey,
+  clearViggleApiKey,
+  getViggleApiKeyStatus,
+  setViggleApiKey
 } from "./settingsStore";
 import {
   geminiDefaultVisionModel,
@@ -50,8 +55,10 @@ import {
 import { getPixverseAuthStatus, switchPixverseAccount } from "./pixverseAuth";
 import { getPixverseCreateCapabilities, runPixverseGeneration } from "./pixverseGeneration";
 import { listSkills } from "./skillCatalog";
+import { getViggleCredits, runViggleRemake } from "./viggleRemake";
+import { deleteVigglePreset, listVigglePresets, renameVigglePreset, saveVigglePreset } from "./vigglePresets";
 import { registerUpdateIpc, startAutomaticUpdateCheck } from "./updateService";
-import type { AppSettings, AssistantRunInput, AttachmentInput, DepthConversionRequest, LanguagePreference, PixverseCreateMode, PixverseGenerationRequest, ScatterDocument } from "../shared/types";
+import type { AppSettings, AssistantRunInput, AttachmentInput, DepthConversionRequest, LanguagePreference, PixverseCreateMode, PixverseGenerationRequest, ScatterDocument, VigglePresetInput, ViggleRemakeRequest } from "../shared/types";
 
 const SPLASH_MIN_DURATION_MS = 5000;
 
@@ -450,6 +457,17 @@ app.whenReady().then(async () => {
     }
   });
   ipcMain.handle("scatter:pixverse-generate", (_event, request: PixverseGenerationRequest) => runPixverseGeneration(request));
+  ipcMain.handle("scatter:viggle-key-status", () => getViggleApiKeyStatus());
+  ipcMain.handle("scatter:viggle-key-set", (_event, key: string) => setViggleApiKey(key));
+  ipcMain.handle("scatter:viggle-key-clear", () => clearViggleApiKey());
+  ipcMain.handle("scatter:viggle-credits", () => getViggleCredits());
+  ipcMain.handle("scatter:viggle-remake-run", (_event, request: ViggleRemakeRequest) => runViggleRemake(request));
+  ipcMain.handle("scatter:history-list", (_event, projectPath: string) => listHistoryVersions(projectPath));
+  ipcMain.handle("scatter:history-restore", (_event, projectPath: string, versionId: string) => restoreHistoryVersion(projectPath, versionId));
+  ipcMain.handle("scatter:viggle-presets-list", () => listVigglePresets());
+  ipcMain.handle("scatter:viggle-presets-save", (_event, input: VigglePresetInput) => saveVigglePreset(input));
+  ipcMain.handle("scatter:viggle-presets-rename", (_event, id: string, name: string) => renameVigglePreset(id, name));
+  ipcMain.handle("scatter:viggle-presets-delete", (_event, id: string) => deleteVigglePreset(id));
   registerUpdateIpc();
   ipcMain.handle("scatter:accessibility:get-status", () => getAccessibilityPermissionStatus());
   ipcMain.handle("scatter:accessibility:request", () => requestAccessibilityPermission());
