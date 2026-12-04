@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type Dr
 import { createPortal } from "react-dom";
 import { Handle, Position } from "@xyflow/react";
 import { useShallow } from "zustand/react/shallow";
-import type { Attachment, ModelCallProvider, ModelCallReasoningEffort, PixverseCapabilityValue, PixverseCreateCapabilities, PixverseCreateMode, PixverseGenerationError, PixverseParameterCapability, PixverseTaskStatus, ScatterNode, ScatterNodeData, ViggleProgressPhase, ViggleSwapDemoStage, WorkflowNodeKind } from "../../../shared/types";
+import type { Attachment, GenerationRunRecord, ModelCallProvider, ModelCallReasoningEffort, PixverseCapabilityValue, PixverseCreateCapabilities, PixverseCreateMode, PixverseGenerationError, PixverseParameterCapability, PixverseTaskStatus, ScatterNode, ScatterNodeData, ViggleProgressPhase, ViggleSwapDemoStage, WorkflowNodeKind } from "../../../shared/types";
 import { isPixverseGenerationKind, seedanceReferenceFields } from "../domain/seedanceWorkflow";
 import { canUseGenerationMedia, depthOutputVideoIds, isImageMediaNode, isLegacyTargetMediaTitle, isMediaNode, isVideoMediaNode, mediaKindOf, mediaKindOfAttachment } from "../domain/referenceAssignments";
 import { replicationScopeSectionSpecs } from "../domain/replicationSections";
@@ -462,9 +462,64 @@ function useConnectedSourceNodesForHandle(nodeId: string, targetHandleId: string
     .filter((node): node is ScatterNode => Boolean(node))));
 }
 
+const EMPTY_NODES: ScatterNode[] = [];
+
+function useConnectedTargetNodes(nodeId: string): ScatterNode[] {
+  return useScatterStore(useShallow((state) => {
+    if (!nodeId) return EMPTY_NODES;
+    const targetIds = [...new Set(state.edges.filter((edge) => edge.source === nodeId).map((edge) => edge.target))];
+    return targetIds
+      .map((targetId) => state.nodes.find((node) => node.id === targetId))
+      .filter((node): node is ScatterNode => Boolean(node));
+  }));
+}
+
+function GenerationOutputTray({ runs, outputNodes, currentNodeId, currentAttachments }: { runs: GenerationRunRecord[]; outputNodes: ScatterNode[]; currentNodeId: string; currentAttachments: Attachment[] }): ReactElement | null {
+  const { t } = useI18n();
+  const outputCount = runs.reduce((count, run) => count + run.outputs.length, 0);
+  if (!outputCount) return null;
+  const outputsById = new Map(outputNodes.map((node) => [node.id, node]));
+  return (
+    <details className="workflow-generation-output-tray">
+      <summary>{t("history.generationOutputs", { count: outputCount })}</summary>
+      <div className="workflow-generation-output-tray-list">
+        {[...runs].sort((left, right) => left.runNumber - right.runNumber).map((run) => (
+          <section className="workflow-generation-output-round" key={run.runId}>
+            <strong>{t("history.runNumber", { number: run.runNumber })}</strong>
+            <div className="workflow-generation-output-items">
+              {run.outputs.map((output) => {
+                const outputNode = output.outputNodeId ? outputsById.get(output.outputNodeId) : undefined;
+                const exists = Boolean(outputNode?.data.attachments.some((attachment) => attachment.id === output.attachment.id)
+                  || output.outputNodeId === currentNodeId && currentAttachments.some((attachment) => attachment.id === output.attachment.id));
+                return (
+                  <button
+                    className={`workflow-generation-output-item ${exists ? "" : "is-deleted"}`}
+                    type="button"
+                    key={`${run.runId}-${output.index}-${output.attachment.id}`}
+                    disabled={!exists || !output.outputNodeId}
+                    onClick={() => output.outputNodeId && taskNodeActions?.selectCanvasNode?.(output.outputNodeId)}
+                    title={exists ? output.attachment.originalName : t("history.runOutputDeleted")}
+                  >
+                    {output.attachment.kind === "image" ? <img src={output.attachment.fileUrl} alt="" loading="lazy" />
+                      : output.attachment.kind === "video" ? <video src={output.attachment.fileUrl} muted playsInline preload="metadata" />
+                        : <Icon name="voice-5-bars, soundwave.svg" size={18} />}
+                    <span>{output.attachment.originalName}</span>
+                    {!exists ? <small>{t("history.runOutputDeleted")}</small> : null}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        ))}
+      </div>
+    </details>
+  );
+}
+
 function NodeShell({ id, data, selected, children, icon = "tasks", status, onRun, runDisabled = false, runLabel, onOpenModelDirectory, displayTitle, titleSubtitle, isRunning = false, hideDefaultInput = false, mediaActions }: Props & { children: ReactNode; icon?: string; status?: string; onRun?: () => void; runDisabled?: boolean; runLabel?: string; onOpenModelDirectory?: () => void | Promise<void>; displayTitle?: string; titleSubtitle?: string; isRunning?: boolean; hideDefaultInput?: boolean; mediaActions?: MediaNodeMenuActions }): ReactElement {
   const { t } = useI18n();
   const kind = data.nodeKind || "task";
+  const outputNodes = useConnectedTargetNodes(data.generationRunHistory?.length ? id : "");
   const kindLabelKey = kindLabelKeys[kind];
   const localizedKindLabel = kindLabelKey ? t(kindLabelKey) : kindLabel[kind];
   const previewOnly = useScatterStore((state) => state.document?.executionMode === "preview-only");
@@ -580,7 +635,10 @@ function NodeShell({ id, data, selected, children, icon = "tasks", status, onRun
           </RadixDropdownMenu.Portal>
         </RadixDropdownMenu.Root>
       </div>
-      <div className="task-node-card workflow-node-card">{children}</div>
+      <div className="task-node-card workflow-node-card">
+        {children}
+        {data.generationRunHistory?.length ? <GenerationOutputTray runs={data.generationRunHistory} outputNodes={outputNodes} currentNodeId={id} currentAttachments={data.attachments} /> : null}
+      </div>
       <Handle type="source" position={Position.Right} className="node-handle">
         {hasChild || nodeIsRunning ? <span className="node-edge-cap" aria-hidden="true" /> : null}
         <button className="node-connect-button" type="button" aria-label={t("task.connectRight")} onMouseDown={handleConnectButtonMouseDown("right")} onClick={handleConnectButtonClick("right")}><Icon name="plus-lg" size={16} /></button>
@@ -672,9 +730,21 @@ function AudioWaveformPlayer({ attachment, onContextMenu, onDurationChange }: {
   );
 }
 
-function MediaPreview({ data, accept, nodeId, onVideoMetadata, onAudioMetadata, actionsInNodeMenu = false }: { data: ScatterNodeData; accept: "image" | "video" | "audio" | "visual" | "any"; nodeId?: string; onVideoMetadata?: (durationMs: number) => void; onAudioMetadata?: (durationMs: number) => void; actionsInNodeMenu?: boolean }): ReactElement {
+function MediaPreview({ data, accept, nodeId, onVideoMetadata, onAudioMetadata, actionsInNodeMenu = false, activeAttachmentId, onActiveAttachmentChange }: { data: ScatterNodeData; accept: "image" | "video" | "audio" | "visual" | "any"; nodeId?: string; onVideoMetadata?: (durationMs: number) => void; onAudioMetadata?: (durationMs: number) => void; actionsInNodeMenu?: boolean; activeAttachmentId?: string; onActiveAttachmentChange?: (attachmentId: string) => void }): ReactElement {
   const { t } = useI18n();
-  const attachment = firstMediaAttachment(data, accept);
+  const attachments = data.attachments.filter((item) => {
+    const kind = mediaKindOfAttachment(item);
+    return accept === "any" || accept === "visual" ? accept === "any" || kind === "image" || kind === "video" : kind === accept;
+  });
+  const [internalAttachmentId, setInternalAttachmentId] = useState<string | undefined>();
+  const attachment = attachments.find((item) => item.id === activeAttachmentId)
+    || attachments.find((item) => item.id === internalAttachmentId)
+    || attachments[0]
+    || null;
+  const selectAttachment = (attachmentId: string): void => {
+    setInternalAttachmentId(attachmentId);
+    onActiveAttachmentChange?.(attachmentId);
+  };
   const projectPath = useScatterStore((state) => state.project?.path);
   const [aspectRatio, setAspectRatio] = useState<number | null>(null);
   const [mediaContextMenu, setMediaContextMenu] = useState<{ left: number; top: number } | null>(null);
@@ -788,6 +858,28 @@ function MediaPreview({ data, accept, nodeId, onVideoMetadata, onAudioMetadata, 
       <div className={`workflow-media-frame ${attachmentKind === "audio" ? "workflow-audio-frame" : aspectRatio ? "has-ratio" : "is-loading"}`} style={attachmentKind === "audio" ? undefined : frameStyle} draggable={false} onDragStart={preventMediaFileDrag}>
         {attachmentKind === "video" ? <video key={attachment.id} className="nodrag nopan" draggable={false} controls controlsList="nodownload" preload="metadata" playsInline onLoadedMetadata={setVideoRatio} onContextMenu={handleMediaContextMenu}><source src={attachment.fileUrl} type={attachment.mime} /></video> : attachmentKind === "audio" ? <AudioWaveformPlayer key={attachment.id} attachment={attachment} onContextMenu={handleMediaContextMenu} onDurationChange={onAudioMetadata} /> : <img key={attachment.id} draggable={false} src={attachment.fileUrl} alt={attachment.originalName} onLoad={setImageRatio} onContextMenu={handleMediaContextMenu} />}
       </div>
+      {attachments.length > 1 ? (
+        <div className="workflow-media-attachment-switcher nodrag" role="tablist" aria-label={t("workflow.mediaAttachments", { count: attachments.length })}>
+          {attachments.map((item, index) => (
+            <button
+              className={item.id === attachment.id ? "is-active" : ""}
+              type="button"
+              role="tab"
+              aria-selected={item.id === attachment.id}
+              aria-label={t("workflow.mediaAttachmentSwitch", { index: index + 1, name: item.originalName })}
+              title={item.originalName}
+              key={item.id}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => { event.stopPropagation(); selectAttachment(item.id); }}
+            >
+              {item.kind === "image" ? <img src={item.fileUrl} alt="" loading="lazy" />
+                : item.kind === "video" ? <video src={item.fileUrl} muted playsInline preload="metadata" />
+                  : <Icon name="voice-5-bars, soundwave.svg" size={15} />}
+              <span>{index + 1}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
       <div className={`workflow-media-meta ${attachmentKind === "audio" ? "is-audio" : ""}`}>
         {attachmentKind !== "audio" ? <span title={attachment.originalName}>{attachment.originalName}</span> : null}
         {!actionsInNodeMenu ? <button
@@ -874,7 +966,9 @@ function MediaNode({ id, data, selected }: Props): ReactElement {
   const acceptedKind = mediaAccept(data.nodeKind || "media-reference");
   const attachmentKind = data.attachments.map(mediaKindOfAttachment).find((kind) => kind !== null) || undefined;
   const kind: "image" | "video" | "audio" | "any" = acceptedKind === "visual" ? data.mediaKind || attachmentKind || "any" : acceptedKind;
-  const attachment = firstMediaAttachment(data, kind);
+  const [activeAttachmentId, setActiveAttachmentId] = useState<string | undefined>();
+  const attachment = data.attachments.find((item) => item.id === activeAttachmentId && (kind === "any" || mediaKindOfAttachment(item) === kind))
+    || firstMediaAttachment(data, kind);
   const menuAttachment = attachment || data.attachments.find((item) => mediaKindOfAttachment(item) === "video") || null;
   const nodeHasVideo = data.attachments.some((item) => mediaKindOfAttachment(item) === "video");
   const [eagleSaveOpen, setEagleSaveOpen] = useState(false);
@@ -989,7 +1083,7 @@ function MediaNode({ id, data, selected }: Props): ReactElement {
       displayTitle={isTarget || legacyTargetTitle ? t(kind === "image" ? "workflow.imageNode" : kind === "video" ? "workflow.videoNode" : "workflow.audioNode") : undefined}
     >
       <div className="workflow-upload-zone nodrag" onClick={() => { if (!attachment) taskNodeActions?.openMediaPickerForNode?.(id); }} onDragOver={(event) => event.preventDefault()} onDrop={onDrop}>
-        <MediaPreview data={data} accept={kind === "any" ? acceptedKind : kind} nodeId={kind === "video" && !isDepthConversionOutput ? id : undefined} onVideoMetadata={kind === "video" ? rememberVideoDuration : undefined} onAudioMetadata={kind === "audio" ? rememberAudioDuration : undefined} actionsInNodeMenu={Boolean(attachment)} />
+        <MediaPreview data={data} accept={kind === "any" ? acceptedKind : kind} nodeId={kind === "video" && !isDepthConversionOutput ? id : undefined} onVideoMetadata={kind === "video" ? rememberVideoDuration : undefined} onAudioMetadata={kind === "audio" ? rememberAudioDuration : undefined} actionsInNodeMenu={Boolean(attachment)} activeAttachmentId={attachment?.id} onActiveAttachmentChange={setActiveAttachmentId} />
       </div>
       {attachment ? <button className="workflow-replace-button nodrag" type="button" onClick={() => taskNodeActions?.openMediaPickerForNode?.(id)}>{t("workflow.replaceMedia")}</button> : null}
       {eagleSaveOpen && projectPath && menuAttachment ? <EagleSaveDialog attachment={menuAttachment} projectPath={projectPath} onClose={() => setEagleSaveOpen(false)} onSaved={handleEagleSaved} /> : null}
@@ -1002,7 +1096,9 @@ function MediaNode({ id, data, selected }: Props): ReactElement {
 
 function AudioReferenceNode({ id, data, selected }: Props): ReactElement {
   const { t } = useI18n();
-  const attachment = firstMediaAttachment(data, "audio");
+  const [activeAttachmentId, setActiveAttachmentId] = useState<string | undefined>();
+  const attachment = data.attachments.find((item) => item.id === activeAttachmentId && mediaKindOfAttachment(item) === "audio")
+    || firstMediaAttachment(data, "audio");
   const rememberDuration = (durationMs: number): void => {
     const current = data.attachments.find((item) => item.id === attachment?.id);
     if (!current || current.durationMs === durationMs) return;
@@ -1022,7 +1118,7 @@ function AudioReferenceNode({ id, data, selected }: Props): ReactElement {
         event.stopPropagation();
         handleFiles(event.dataTransfer.files, "drop");
       }}>
-        {attachment ? <MediaPreview data={data} accept="audio" onAudioMetadata={rememberDuration} /> : (
+        {attachment ? <MediaPreview data={data} accept="audio" onAudioMetadata={rememberDuration} activeAttachmentId={attachment.id} onActiveAttachmentChange={setActiveAttachmentId} /> : (
           <button className="workflow-audio-empty" type="button" onClick={() => taskNodeActions?.openMediaPickerForNode?.(id)}>
             <span className="workflow-audio-empty-upload"><Icon name="voice-5-bars, soundwave.svg" size={20} /><strong>{t("picker.uploadLocal")}</strong></span>
             <span className="workflow-audio-empty-suggestions">

@@ -41,6 +41,7 @@ export interface NodeRuntimeActions {
   runViggleSwapDemo2?: (nodeId: string) => Promise<void>;
   stopViggleSwapDemo?: (nodeId: string) => void;
   restoreAndRetryGeneration?: (resultNodeId: string) => Promise<void>;
+  selectCanvasNode?: (nodeId: string) => void;
   openNodeDetail?: (nodeId: string) => void;
   openVigglePresets?: (nodeId: string) => void;
   /** Update the alias for a connected material within this task; syncs body tokens. */

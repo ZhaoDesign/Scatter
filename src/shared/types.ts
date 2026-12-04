@@ -1022,6 +1022,8 @@ export interface GenerationRunRecord {
   prompt?: string;
   model?: string;
   parameters: Record<string, unknown>;
+  /** Exact provider request snapshot used to restore or replay this attempt. */
+  generationSnapshot?: VideoGenerationSnapshot;
   taskIds: string[];
   outputs: GenerationRunOutput[];
   progress?: number;

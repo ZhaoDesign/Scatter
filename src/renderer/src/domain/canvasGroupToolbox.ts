@@ -8,7 +8,7 @@ export interface CanvasGroupToolboxPlacement {
 
 /** Clone a saved group graph, remap all graph IDs/references, and translate it to a new canvas position. */
 export function instantiateCanvasGroupTemplate(
-  template: CanvasGroupToolboxTemplate,
+  template: Pick<CanvasGroupToolboxTemplate, "nodes" | "edges" | "groups">,
   destination: { x: number; y: number },
   nextId: () => string
 ): CanvasGroupToolboxPlacement {
@@ -20,7 +20,7 @@ export function instantiateCanvasGroupTemplate(
     if (typeof value === "string") return idMap.get(value) ?? value;
     if (Array.isArray(value)) return value.map(remapValue);
     if (!value || typeof value !== "object") return value;
-    return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, remapValue(child)]));
+    return Object.fromEntries(Object.entries(value).map(([key, child]) => [idMap.get(key) ?? key, remapValue(child)]));
   };
 
   const minX = Math.min(...template.nodes.map((node) => node.position.x), ...template.groups.map((group) => group.bounds?.x ?? Number.POSITIVE_INFINITY));
@@ -54,4 +54,18 @@ export function instantiateCanvasGroupTemplate(
     };
   });
   return { nodes, edges, groups };
+}
+
+/** Remove run-specific state before duplicating a workflow subgraph. */
+export function resetCanvasGroupNodeRuntime(node: ScatterNode): ScatterNode {
+  const runtimeKey = /(?:Status|Error|Progress(?:Phase|Percent)?|JobId|TaskIds|TaskStatuses|RunCount|RunHistory|RunStartedAt|RunNumber|ResultIndex|OutputNodeId|ActiveRunId|QueuePosition|EstimatedWaitSeconds|CostCredits|ServiceStatus|RecoveryMode|RecoverySnapshot|RequestSnapshot|ResponseSnapshot|Artifacts|Records|LastRunAt|OutputText|Trace|GenerationSnapshot)$/i;
+  const data = Object.fromEntries(Object.entries(node.data).filter(([key]) => !runtimeKey.test(key)));
+  return {
+    ...node,
+    selected: false,
+    data: {
+      ...(data as ScatterNode["data"]),
+      attachments: (node.data.attachments || []).map((attachment) => ({ ...attachment }))
+    }
+  };
 }

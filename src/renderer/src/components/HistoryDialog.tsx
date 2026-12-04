@@ -19,9 +19,12 @@ interface HistoryDialogProps {
   onRestore: (versionId: string) => Promise<void>;
   onCreateVersion: (label: string) => Promise<void>;
   onSelectOutput: (nodeId: string) => void;
+  onRestoreRun: (run: GenerationRunRecord) => void;
+  onRerun: (run: GenerationRunRecord) => Promise<void>;
+  onDeleteRun: (run: GenerationRunRecord) => Promise<void>;
 }
 
-export function HistoryDialog({ open, projectPath, canvasId, refreshKey = 0, generationRuns = [], existingOutputNodeIds = [], existingOutputAttachmentIds = [], previewingVersionId = null, onOpenChange, onPreview, onRestore, onCreateVersion, onSelectOutput }: HistoryDialogProps): ReactElement {
+export function HistoryDialog({ open, projectPath, canvasId, refreshKey = 0, generationRuns = [], existingOutputNodeIds = [], existingOutputAttachmentIds = [], previewingVersionId = null, onOpenChange, onPreview, onRestore, onCreateVersion, onSelectOutput, onRestoreRun, onRerun, onDeleteRun }: HistoryDialogProps): ReactElement {
   const { t, language } = useI18n();
   const [versions, setVersions] = useState<HistoryVersion[]>([]);
   const [restoringId, setRestoringId] = useState<string | null>(null);
@@ -34,6 +37,8 @@ export function HistoryDialog({ open, projectPath, canvasId, refreshKey = 0, gen
   const [reloadToken, setReloadToken] = useState(0);
   const [now, setNow] = useState(Date.now());
   const [activeTab, setActiveTab] = useState<"canvas" | "runs">("canvas");
+  const [actingOnRunId, setActingOnRunId] = useState<string | null>(null);
+  const [runActionError, setRunActionError] = useState<{ runId: string; message: string } | null>(null);
 
   useEffect(() => {
     if (!open || !projectPath) return;
@@ -85,6 +90,30 @@ export function HistoryDialog({ open, projectPath, canvasId, refreshKey = 0, gen
       setReloadToken((current) => current + 1);
     } catch {
       setError(t("history.saveFailed"));
+    }
+  }
+
+  async function rerun(run: GenerationRunRecord): Promise<void> {
+    setActingOnRunId(run.runId);
+    setRunActionError(null);
+    try {
+      await onRerun(run);
+    } catch (error) {
+      setRunActionError({ runId: run.runId, message: error instanceof Error ? error.message : "Could not run this configuration." });
+    } finally {
+      setActingOnRunId(null);
+    }
+  }
+
+  async function deleteRun(run: GenerationRunRecord): Promise<void> {
+    setActingOnRunId(run.runId);
+    setRunActionError(null);
+    try {
+      await onDeleteRun(run);
+    } catch (error) {
+      setRunActionError({ runId: run.runId, message: error instanceof Error ? error.message : "Could not delete this run record." });
+    } finally {
+      setActingOnRunId(null);
     }
   }
 
@@ -266,6 +295,14 @@ export function HistoryDialog({ open, projectPath, canvasId, refreshKey = 0, gen
                   </div> : null}
                   {run.outputText ? <details className="history-panel-run-prompt"><summary>{t("history.runOutputText")}</summary><p>{run.outputText}</p></details> : null}
                   {run.error ? <p className="history-panel-run-error">{run.error}</p> : null}
+                  {runActionError?.runId === run.runId ? <p className="history-panel-run-error">{runActionError.message}</p> : null}
+                  <div className="history-panel-run-actions">
+                    <button type="button" disabled={run.status === "running" || actingOnRunId !== null} onClick={() => onRestoreRun(run)}>{t("history.runRestoreConfig")}</button>
+                    <button type="button" disabled={run.status === "running" || actingOnRunId !== null} onClick={() => void rerun(run)}>{actingOnRunId === run.runId ? t("history.runStarting") : t("history.runAgain")}</button>
+                    <button type="button" className="is-danger" disabled={run.status === "running" || actingOnRunId !== null} onClick={() => {
+                      if (window.confirm(t("history.runDeleteConfirm"))) void deleteRun(run);
+                    }}>{t("history.runDelete")}</button>
+                  </div>
                 </article>
               ))}
             </div>

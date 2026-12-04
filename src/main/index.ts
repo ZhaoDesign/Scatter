@@ -87,7 +87,8 @@ import { replaceVideoFirstFrame } from "./videoFirstFrameReplace";
 import { downloadRemoteMediaToTemp, normalizeRemoteMediaUrl } from "./remoteMedia";
 import { deleteCanvasGroupToolboxTemplate, listCanvasGroupToolbox, loadCanvasGroupToolboxTemplate, renameCanvasGroupToolboxTemplate, saveCanvasGroupToolboxTemplate } from "./canvasGroupToolbox";
 import type { AppSettings, AssistantRunInput, Attachment, AttachmentInput, AudioExtractionRequest, DepthConversionRequest, LanguagePreference, PixverseCreateMode, PixverseGenerationRequest, ScatterDocument, StripVideoAudioRequest, TimelineExportRequest, TimelineMediaInfoRequest, VideoFirstFrameReplaceRequest, VideoFrameExtractionRequest, VideoProcessingRequest, ViggleDurableRunRecord, VigglePresetInput, ViggleRemakeRequest, ViggleSwapDemoRequest, ViggleSwapDemoStopRequest, ViggleImageGenerationRequest } from "../shared/types";
-import { beginViggleRun, failViggleRunBeforeDispatch, finishViggleRun, redactViggleSnapshot, updateViggleRunProgress } from "./viggleRunJournal";
+import { beginViggleRun, failViggleRunBeforeDispatch, finishViggleRun, redactViggleSnapshot, removeViggleRun, updateViggleRunProgress } from "./viggleRunJournal";
+import { removePixverseRun } from "./pixverseRunJournal";
 import { adoptLegacyViggleRuns, resumePendingViggleRuns } from "./viggleRecovery";
 
 const SPLASH_MIN_DURATION_MS = 5000;
@@ -624,6 +625,10 @@ app.whenReady().then(async () => {
   ipcMain.handle("scatter:history-autosave", (_event, projectPath: string, document: ScatterDocument) => createAutosaveHistoryVersion(projectPath, document));
   ipcMain.handle("scatter:history-create-named", (_event, projectPath: string, document: ScatterDocument, label: string) => createNamedHistoryVersion(projectPath, document, label));
   ipcMain.handle("scatter:history-restore", (_event, projectPath: string, versionId: string, canvasId?: string) => restoreHistoryVersion(projectPath, versionId, canvasId));
+  ipcMain.handle("scatter:generation-run-delete", async (_event, projectPath: string, runId: string) => {
+    await removeViggleRun(projectPath, runId);
+    await removePixverseRun(projectPath, runId);
+  });
   ipcMain.handle("scatter:canvas-group-toolbox-list", () => listCanvasGroupToolbox());
   ipcMain.handle("scatter:canvas-group-toolbox-save", (_event, input) => saveCanvasGroupToolboxTemplate(input));
   ipcMain.handle("scatter:canvas-group-toolbox-load", (_event, projectPath: string, id: string) => loadCanvasGroupToolboxTemplate(projectPath, id));

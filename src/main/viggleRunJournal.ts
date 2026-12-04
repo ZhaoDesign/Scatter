@@ -124,6 +124,12 @@ export function isViggleRunActive(projectPath: string, runId: string): boolean {
   return activeRuns.has(`${path.resolve(projectPath)}::${runId}`);
 }
 
+export async function removeViggleRun(projectPath: string, runId: string): Promise<void> {
+  if (isViggleRunActive(projectPath, runId)) throw new Error("A running Viggle task cannot be deleted from history.");
+  const target = filePath(projectPath, runId);
+  await serialize(target, async () => { await rm(target, { force: true }); });
+}
+
 export async function updateViggleRunProgress(
   projectPath: string,
   tracking: ViggleRunTracking,

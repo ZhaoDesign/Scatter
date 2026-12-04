@@ -128,7 +128,7 @@ import { useScatterStore } from "./store/scatterStore";
 import { createWorkflowNode, isPixverseGenerationKind } from "./domain/seedanceWorkflow";
 import { suggestBatchPositions, suggestNodePosition } from "./domain/nodePlacement";
 import { planCanvasGroupRun } from "./domain/canvasGroupRun";
-import { instantiateCanvasGroupTemplate } from "./domain/canvasGroupToolbox";
+import { instantiateCanvasGroupTemplate, resetCanvasGroupNodeRuntime } from "./domain/canvasGroupToolbox";
 import { appendGenerationRun, updateGenerationRun } from "./domain/generationRunHistory";
 import { hasContinuousVideoSegmentCoverage, normalizeReplicationScopes, parseReplicationSections, replicationSectionSpecs, replicationScopeSectionSpecs, type ReplicationScopeKind } from "./domain/replicationSections";
 import { geminiPhotoReversePrompt, parseGeminiPhotoAnalysis } from "./domain/geminiPhotoAnalysis";
@@ -2617,9 +2617,14 @@ function App(): ReactElement {
     };
   }, []);
 
-  const addNode = useCallback((kind: WorkflowNodeKind = "task") => {
+  const addNode = useCallback((kind: WorkflowNodeKind = "task", targetGroupId?: string) => {
     if (!project || !isCanvasView) return;
-    const preferred = selectedNode
+    const targetGroup = targetGroupId ? groups.find((group) => group.id === targetGroupId) : undefined;
+    if (targetGroupId && !targetGroup) return;
+    const targetGroupBounds = targetGroup ? groupFrameBox(targetGroup, nodes, groups, nodeBounds) : null;
+    const preferred = targetGroupBounds
+      ? { x: targetGroupBounds.x + (targetGroup?.layout?.padding.left ?? 16), y: targetGroupBounds.y + (targetGroup?.layout?.padding.top ?? 40) }
+      : selectedNode
       ? {
           x: selectedNode.position.x + nodeBounds(selectedNode).width + TASK_NODE_HORIZONTAL_GAP,
           y: selectedNode.position.y
@@ -2653,9 +2658,39 @@ function App(): ReactElement {
     const node = kind === "task"
       ? emptyNode(preferred, nodes, t)
       : createWorkflowNode(kind, preferred, titles[kind] || kind);
-    node.position = selectedNode
-      ? findOpenPositionToRight(preferred, nodes, nodeBounds(node))
-      : findOpenPositionNear(preferred, nodes, nodeBounds(node));
+    if (targetGroupBounds && targetGroup) {
+      const size = nodeBounds(node);
+      const obstacles = nodes.map((item) => ({ x: item.position.x, y: item.position.y, ...nodeBounds(item) }));
+      let position: FlowPosition | null = null;
+      if (!targetGroup.layout) {
+        const padding = 16;
+        const startX = targetGroupBounds.x + padding;
+        const startY = targetGroupBounds.y + Math.max(40, padding);
+        const endX = targetGroupBounds.x + targetGroupBounds.width - size.width - padding;
+        const endY = targetGroupBounds.y + targetGroupBounds.height - size.height - padding;
+        const stepX = size.width + 20;
+        const stepY = size.height + 20;
+        for (let y = startY; position === null && y <= endY; y += stepY) {
+          for (let x = startX; x <= endX; x += stepX) {
+            const free = obstacles.every((box) => x + size.width + 12 <= box.x || box.x + box.width + 12 <= x
+              || y + size.height + 12 <= box.y || box.y + box.height + 12 <= y);
+            if (free) { position = { x, y }; break; }
+          }
+        }
+      }
+      position ||= suggestNodePosition(
+        { x: targetGroupBounds.x + targetGroupBounds.width + 28, y: targetGroupBounds.y + 40 },
+        size,
+        obstacles,
+        "right",
+        32
+      );
+      node.position = roundPosition(position);
+    } else {
+      node.position = selectedNode
+        ? findOpenPositionToRight(preferred, nodes, nodeBounds(node))
+        : findOpenPositionNear(preferred, nodes, nodeBounds(node));
+    }
     if (kind === "model-call") {
       node.data.modelProvider = modelCallDefaultProvider;
       node.data.modelName = modelCallDefaultModel;
@@ -2665,10 +2700,62 @@ function App(): ReactElement {
       node.data.replicationMode = selectedNode?.data.replicationMode || "video";
       node.data.skills = node.data.replicationMode === "photo" ? ["nano-prompt-studio"] : ["video-prompt-expert", "seedance-reverse-workflow"];
     }
-    const nextNodes: ScatterNode[] = [...nodes.map((item) => ({ ...item, selected: false })), { ...node, selected: true }];
-    commitCanvasChange({ nodes: nextNodes });
+    let nextNodes: ScatterNode[] = [...nodes.map((item) => ({ ...item, selected: false })), { ...node, selected: true }];
+    let nextGroups = groups;
+    if (targetGroup) {
+      nextGroups = groups.map((group) => group.id === targetGroup.id ? {
+        ...group,
+        nodeIds: [...group.nodeIds, node.id],
+        ...(group.layout ? { layout: { ...group.layout, childOrder: [...group.layout.childOrder.filter((id) => id !== node.id), node.id] } } : {})
+      } : group);
+      const updatedGroup = nextGroups.find((group) => group.id === targetGroup.id)!;
+      if (updatedGroup.layout) {
+        const layoutPatch = applyGroupLayoutPositions(updatedGroup, nextNodes, nextGroups, nodeBounds, targetGroupBounds ?? undefined);
+        nextNodes = applyPositionPatch(nextNodes, layoutPatch);
+      }
+      const ancestors = [targetGroup.id];
+      let parentId = targetGroup.parentGroupId;
+      while (parentId && !ancestors.includes(parentId)) {
+        ancestors.push(parentId);
+        parentId = nextGroups.find((group) => group.id === parentId)?.parentGroupId;
+      }
+      for (const groupId of ancestors) {
+        const group = nextGroups.find((item) => item.id === groupId);
+        if (!group?.bounds || group.layout?.widthSizing === "hug" && group.layout.heightSizing === "hug") continue;
+        const contentBoxes = [
+          ...group.nodeIds.flatMap((id) => {
+            const member = nextNodes.find((item) => item.id === id);
+            return member ? [{ x: member.position.x, y: member.position.y, ...nodeBounds(member) }] : [];
+          }),
+          ...group.childGroupIds.flatMap((id) => {
+            const child = nextGroups.find((item) => item.id === id);
+            const box = child ? groupFrameBox(child, nextNodes, nextGroups, nodeBounds) : null;
+            return box ? [box] : [];
+          })
+        ];
+        const content = unionBox(contentBoxes);
+        if (!content) continue;
+        const padding = group.layout?.padding ?? { top: 16, right: 16, bottom: 16, left: 16 };
+        const old = group.bounds;
+        const x = Math.min(old.x, content.x - padding.left);
+        const y = Math.min(old.y, content.y - padding.top);
+        const right = group.layout?.widthSizing === "hug" ? old.x + old.width : Math.max(old.x + old.width, content.x + content.width + padding.right);
+        const bottom = group.layout?.heightSizing === "hug" ? old.y + old.height : Math.max(old.y + old.height, content.y + content.height + padding.bottom);
+        nextGroups = nextGroups.map((item) => item.id === groupId ? {
+          ...item,
+          bounds: {
+            x: group.layout?.widthSizing === "hug" ? old.x : x,
+            y: group.layout?.heightSizing === "hug" ? old.y : y,
+            width: Math.max(old.width, right - (group.layout?.widthSizing === "hug" ? old.x : x)),
+            height: Math.max(old.height, bottom - (group.layout?.heightSizing === "hug" ? old.y : y))
+          }
+        } : item);
+      }
+    }
+    commitCanvasChange({ nodes: nextNodes, ...(targetGroup ? { groups: nextGroups } : {}) });
     setSelectedNodeId(node.id);
-  }, [commitCanvasChange, edges, getVisibleCanvasCenterPosition, isCanvasView, modelCallDefaultBaseUrl, modelCallDefaultModel, modelCallDefaultProvider, nodes, project, selectedNode, setSelectedNodeId, t]);
+    if (targetGroup) setStatus(t("canvas.groupNodeAdded"));
+  }, [commitCanvasChange, getVisibleCanvasCenterPosition, groups, isCanvasView, modelCallDefaultBaseUrl, modelCallDefaultModel, modelCallDefaultProvider, nodes, project, selectedNode, setSelectedNodeId, setStatus, t]);
 
   const addReplicationAnalysis = useCallback((mode: ReplicationMode) => {
     if (!project || !isCanvasView) return;
@@ -6359,6 +6446,136 @@ function App(): ReactElement {
     else await runWithGenerationHistoryRef.current(generationNode.id, () => runViggleRemake(generationNode.id));
   }, [commitCanvasChange, normalizeReferenceNodes, project, runPixverseGeneration, runViggleImageGeneration, runViggleRemake, setStatus, t]);
 
+  const restoreGenerationRunConfiguration = useCallback((run: GenerationRunRecord): boolean => {
+    const state = useScatterStore.getState();
+    if (!project || state.project?.path !== project.path) return false;
+    const generationNode = state.nodes.find((node) => node.id === run.nodeId);
+    if (!generationNode) {
+      setStatus(t("history.runSourceDeleted"));
+      return false;
+    }
+    const snapshot = run.generationSnapshot;
+    const incoming = state.edges.filter((edge) => edge.target === generationNode.id);
+    const promptSourceId = snapshot?.promptSourceNodeId
+      || incoming.map((edge) => state.nodes.find((node) => node.id === edge.source))
+        .find((node) => node && ["task", "generic-prompt", "model-call", "text-output"].includes(node.data.nodeKind || "task"))?.id;
+    const promptSource = promptSourceId ? state.nodes.find((node) => node.id === promptSourceId) : undefined;
+    const promptField = snapshot?.promptSourceField
+      || (promptSource?.data.nodeKind === "model-call" ? "modelOutputText"
+        : promptSource?.data.nodeKind === "generic-prompt" ? "genericPromptText" : "body");
+    const referenceSources: Array<{ source: ScatterNode; attachment: Attachment; reference: VideoGenerationReferenceSnapshot }> = [];
+    for (const reference of snapshot?.references || []) {
+      const source = (reference.sourceNodeId && state.nodes.find((node) => node.id === reference.sourceNodeId))
+        || state.nodes.find((node) => node.data.title === reference.sourceTitle
+          && node.data.attachments.some((attachment) => attachment.id === reference.attachment.id));
+      if (!source || !["media-reference", "image-reference", "video-reference", "audio-reference"].includes(source.data.nodeKind || "")) {
+        setStatus(t("workflow.generationRetryMaterialsUnavailable"));
+        return false;
+      }
+      referenceSources.push({ source, attachment: { ...reference.attachment }, reference });
+    }
+    if ((snapshot?.provider === "pixverse-cli" || snapshot?.promptSourceNodeId) && !promptSource) {
+      setStatus(t("workflow.generationRetryPromptUnavailable"));
+      return false;
+    }
+
+    const attachmentsBySource = new Map<string, Attachment[]>();
+    const assignments: NonNullable<ScatterNode["data"]["referenceAssignments"]> = {};
+    for (const { source, attachment, reference } of referenceSources) {
+      const attachments = attachmentsBySource.get(source.id) || [...source.data.attachments];
+      if (!attachments.some((item) => item.id === attachment.id)) attachments.push(attachment);
+      attachmentsBySource.set(source.id, attachments);
+      assignments[source.id] = {
+        kind: attachment.kind === "image" ? "image" : "video",
+        alias: reference.alias || "",
+        purpose: reference.purpose || "",
+        order: reference.order ?? Object.keys(assignments).length
+      };
+    }
+    const genericConfig: Partial<ScatterNodeData> = {};
+    for (const [key, value] of Object.entries(run.parameters)) {
+      if (key !== "submitted" && key in generationNode.data) (genericConfig as Record<string, unknown>)[key] = value;
+    }
+    const nextNodes = state.nodes.map((node): ScatterNode => {
+      const restoredAttachments = attachmentsBySource.get(node.id);
+      if (restoredAttachments) return { ...node, data: { ...node.data, attachments: restoredAttachments } };
+      if (promptSource && node.id === promptSource.id) return { ...node, data: { ...node.data, [promptField]: snapshot?.prompt || run.prompt || "" } };
+      if (node.id !== generationNode.id) return node;
+      const base = { ...node.data, ...genericConfig };
+      if (snapshot?.provider === "pixverse-cli") return { ...node, data: {
+        ...base,
+        pixverseMode: snapshot.mode === "image" ? "image" as const : "video" as const,
+        pixverseVideoMethod: snapshot.mode === "reference" ? "reference" as const : "create" as const,
+        pixverseModel: snapshot.model || "",
+        pixverseSettings: { ...snapshot.parameters },
+        referenceAssignments: assignments,
+        pixverseStatus: "idle",
+        pixverseError: undefined
+      } };
+      if (snapshot?.provider === "viggle-image") return { ...node, data: {
+        ...base,
+        viggleImagePrompt: snapshot.prompt,
+        viggleImageAspectRatio: snapshot.parameters.aspect_ratio === "16:9" || snapshot.parameters.aspect_ratio === "9:16" || snapshot.parameters.aspect_ratio === "4:3" || snapshot.parameters.aspect_ratio === "3:4" || snapshot.parameters.aspect_ratio === "3:2" || snapshot.parameters.aspect_ratio === "2:3" ? snapshot.parameters.aspect_ratio : "1:1",
+        viggleImageResolution: snapshot.parameters.resolution === "2K" ? "2K" : "1K",
+        referenceAssignments: assignments,
+        viggleImageStatus: "idle",
+        viggleImageError: undefined
+      } };
+      if (snapshot?.provider === "viggle-remake") return { ...node, data: {
+        ...base,
+        vigglePrompt: snapshot.prompt,
+        viggleEnhanceMode: snapshot.parameters.enhanceMode === "normal" || snapshot.parameters.enhanceMode === "agent" ? snapshot.parameters.enhanceMode : "planner",
+        viggleWatermark: Boolean(snapshot.parameters.watermark),
+        referenceAssignments: assignments,
+        viggleStatus: "idle",
+        viggleError: undefined
+      } };
+      return { ...node, data: { ...base, ...(run.prompt && node.data.nodeKind === "task" ? { body: run.prompt } : {}) } };
+    });
+    const incomingEdges: ScatterEdge[] = [];
+    if (promptSource && snapshot?.provider === "viggle-image") incomingEdges.push({ id: nanoid(), source: promptSource.id, target: generationNode.id, targetHandle: "prompt" });
+    else if (promptSource) incomingEdges.push({ id: nanoid(), source: promptSource.id, target: generationNode.id });
+    const uniqueReferences = [...new Map(referenceSources.map((entry) => [`${entry.source.id}:${entry.reference.role}`, entry])).values()];
+    for (const { source } of uniqueReferences) {
+      incomingEdges.push({ id: nanoid(), source: source.id, target: generationNode.id,
+        ...(snapshot?.provider === "viggle-image" ? { targetHandle: "reference-image" } : {}) });
+    }
+    const nextEdges = [...state.edges.filter((edge) => edge.target !== generationNode.id), ...incomingEdges];
+    commitCanvasChange({ nodes: normalizeReferenceNodes(nextNodes, nextEdges), edges: nextEdges });
+    setStatus(t("history.runConfigRestored"));
+    return true;
+  }, [commitCanvasChange, normalizeReferenceNodes, project, setStatus, t]);
+
+  const restoreAndRerunGenerationRun = useCallback(async (run: GenerationRunRecord): Promise<void> => {
+    if (!restoreGenerationRunConfiguration(run)) return;
+    const node = useScatterStore.getState().nodes.find((item) => item.id === run.nodeId);
+    if (!node) return;
+    const operation = node.data.nodeKind && isPixverseGenerationKind(node.data.nodeKind) ? () => runPixverseGeneration(node.id)
+      : node.data.nodeKind === "viggle-image-generation" ? () => runViggleImageGeneration(node.id)
+        : node.data.nodeKind === "viggle-remake" ? () => runViggleRemake(node.id)
+          : node.data.nodeKind === "viggle-swap-demo" ? () => runViggleSwapDemo(node.id)
+            : node.data.nodeKind === "viggle-swap-demo2" ? () => runViggleSwapDemo2(node.id)
+              : node.data.nodeKind === "depth-conversion" ? () => runDepthConversion(node.id)
+                : node.data.nodeKind === "video-processing" ? () => runVideoProcessing(node.id)
+                  : node.data.nodeKind === "video-first-frame-replace" ? () => runVideoFirstFrameReplace(node.id)
+                    : node.data.nodeKind === "audio-extract" ? () => runAudioExtraction(node.id)
+                      : node.data.nodeKind === "replication-analysis" || node.data.nodeKind === "replication-comparison" ? () => runReplicationNode(node.id)
+                        : node.data.nodeKind === "model-call" ? () => runModelCallNode(node.id)
+                          : node.data.nodeKind === "generic-prompt" ? () => runPromptNode(node.id)
+                            : node.data.nodeKind === "task" ? () => runNode(node.id, "node")
+                              : null;
+    if (operation) await runWithGenerationHistoryRef.current(node.id, operation);
+  }, [restoreGenerationRunConfiguration, runAudioExtraction, runDepthConversion, runModelCallNode, runNode, runPixverseGeneration, runPromptNode, runReplicationNode, runVideoFirstFrameReplace, runVideoProcessing, runViggleImageGeneration, runViggleRemake, runViggleSwapDemo, runViggleSwapDemo2]);
+
+  const deleteGenerationRun = useCallback(async (run: GenerationRunRecord): Promise<void> => {
+    if (project) await window.scatter.deleteGenerationRunRecord(project.path, run.runId);
+    const state = useScatterStore.getState();
+    const node = state.nodes.find((item) => item.data.generationRunHistory?.some((entry) => entry.runId === run.runId))
+      || state.nodes.find((item) => item.id === run.nodeId);
+    if (!node) return;
+    updateNodeData(node.id, { generationRunHistory: (node.data.generationRunHistory || []).filter((item) => item.runId !== run.runId) });
+  }, [project, updateNodeData]);
+
   const duplicateNode = useCallback(
     (nodeId: string) => {
       const source = nodes.find((node) => node.id === nodeId);
@@ -6985,6 +7202,7 @@ function App(): ReactElement {
       ...(prompt ? { prompt } : {}),
       ...(model ? { model } : {}),
       parameters,
+      ...(snapshot ? { generationSnapshot: structuredClone(snapshot) } : {}),
       taskIds: node.data.pixverseRecoveryMode && node.data.pixverseTaskIds?.length ? generationRunTaskIds(node.data) : [],
       outputs: []
     };
@@ -7023,6 +7241,17 @@ function App(): ReactElement {
       taskIds,
       outputs,
       outputText,
+      ...((source.data.pixverseRecoverySnapshot
+        || source.data.generationSnapshot
+        || source.data.viggleRunHistory?.at(-1)?.generationSnapshot
+        || source.data.viggleImageRunHistory?.at(-1)?.generationSnapshot
+        || currentRun?.generationSnapshot) ? {
+        generationSnapshot: structuredClone(source.data.pixverseRecoverySnapshot
+          || source.data.generationSnapshot
+          || source.data.viggleRunHistory?.at(-1)?.generationSnapshot
+          || source.data.viggleImageRunHistory?.at(-1)?.generationSnapshot
+          || currentRun!.generationSnapshot!)
+      } : {}),
       ...(status === "running" ? {} : { completedAt: new Date().toISOString() }),
       ...(failure ? { error: failure } : {})
     };
@@ -7386,6 +7615,65 @@ function App(): ReactElement {
     setSelectedGroupId(root.id);
     setStatus(t("canvas.toolboxInserted"));
   }, [commitCanvasChange, getVisibleCanvasCenterPosition, setSelectedGroupId, setSelectedNodeId, setStatus, t]);
+
+  const duplicateCanvasGroup = useCallback((groupId: string): void => {
+    const current = useScatterStore.getState();
+    const rootGroup = current.groups.find((group) => group.id === groupId);
+    if (!rootGroup) return;
+    const groupIds = new Set(collectGroupTreeIds(rootGroup.id, current.groups));
+    const nodeIds = new Set(collectGroupMemberIds(rootGroup.id, current.groups));
+    const groupTree = current.groups
+      .filter((group) => groupIds.has(group.id))
+      .map((group) => group.id === rootGroup.id ? { ...group, parentGroupId: undefined } : group);
+    const groupNodes = current.nodes
+      .filter((node) => nodeIds.has(node.id))
+      .map(resetCanvasGroupNodeRuntime);
+    const groupEdges = current.edges.filter((edge) => nodeIds.has(edge.source) && nodeIds.has(edge.target));
+    const groupBoxes = groupTree.flatMap((group) => {
+      const box = groupFrameBox(group, current.nodes, current.groups, nodeBounds);
+      return box ? [box] : [];
+    });
+    const geometry = [
+      ...groupNodes.map((node) => ({ x: node.position.x, y: node.position.y, ...nodeBounds(node) })),
+      ...groupBoxes
+    ];
+    const sourceBounds = groupFrameBox(rootGroup, current.nodes, current.groups, nodeBounds)
+      || unionBox(geometry)
+      || { x: 0, y: 0, width: 320, height: 240 };
+    const bounds = unionBox(geometry) || sourceBounds;
+    const size = { width: bounds.width, height: bounds.height };
+    const obstacles = [
+      ...current.nodes.filter((node) => !nodeIds.has(node.id)).map((node) => ({ x: node.position.x, y: node.position.y, ...nodeBounds(node) })),
+      ...current.groups.filter((group) => !groupIds.has(group.id)).flatMap((group) => {
+        const box = groupFrameBox(group, current.nodes, current.groups, nodeBounds);
+        return box ? [box] : [];
+      })
+    ];
+    const origin = suggestNodePosition(
+      { x: sourceBounds.x + sourceBounds.width + 40, y: sourceBounds.y },
+      size,
+      obstacles,
+      "right",
+      40
+    );
+    const placed = instantiateCanvasGroupTemplate({ nodes: groupNodes, edges: groupEdges, groups: groupTree }, origin, () => nanoid());
+    const newRoot = placed.groups.find((group) => !group.parentGroupId);
+    if (!newRoot) return;
+    const baseName = t("canvas.groupCopyName", { name: rootGroup.name });
+    const usedNames = new Set(current.groups.map((group) => group.name));
+    let copyName = baseName;
+    let suffix = 2;
+    while (usedNames.has(copyName)) copyName = `${baseName} ${suffix++}`;
+    const placedGroups = placed.groups.map((group) => group.id === newRoot.id ? { ...group, name: copyName } : group);
+    commitCanvasChange({
+      nodes: [...current.nodes.map((node) => ({ ...node, selected: false })), ...placed.nodes],
+      edges: [...current.edges, ...placed.edges],
+      groups: [...current.groups, ...placedGroups]
+    });
+    setSelectedNodeId(null);
+    setSelectedGroupId(newRoot.id);
+    setStatus(t("canvas.groupDuplicated"));
+  }, [commitCanvasChange, setSelectedGroupId, setSelectedNodeId, setStatus, t]);
 
   const createSectionInBounds = useCallback((bounds: CanvasBox) => {
     const state = useScatterStore.getState();
@@ -7815,6 +8103,23 @@ function App(): ReactElement {
       runViggleSwapDemo2: (nodeId) => runWithGenerationHistory(nodeId, () => runViggleSwapDemo2(nodeId)),
       stopViggleSwapDemo,
       restoreAndRetryGeneration,
+      selectCanvasNode: (nodeId) => {
+        const current = useScatterStore.getState();
+        const target = current.nodes.find((node) => node.id === nodeId);
+        if (!target) return;
+        setSelectedGroupId(null);
+        setSelectedGroupIds([]);
+        setSelectedEdgeIds([]);
+        setSelectedNodeId(nodeId);
+        replaceCanvasLive({ nodes: current.nodes.map((node) => ({ ...node, selected: node.id === nodeId })) });
+        const bounds = nodeBounds(target);
+        window.requestAnimationFrame(() => {
+          void flowInstanceRef.current?.setCenter(target.position.x + bounds.width / 2, target.position.y + bounds.height / 2, {
+            duration: 240,
+            zoom: canvasViewportRef.current.zoom
+          });
+        });
+      },
       openNodeDetail: (nodeId: string) => { setSelectedNodeId(nodeId); setDrawer("node"); },
       openTimelineEditor: (nodeId: string) => { beginHistoryTransaction(); setTimelineEditorNodeId(nodeId); },
       openVigglePresets: (nodeId: string) => { setPresetsNodeId(nodeId); setPresetsOpen(true); },
@@ -7825,7 +8130,7 @@ function App(): ReactElement {
       reorderReferences,
       unlinkReference
     });
-  }, [addFilesToNode, addViggleMaterialsForNode, beginHistoryTransaction, chooseFilesForNode, chooseViggleMaterialsForNode, commitHistoryTransaction, createConnectedNode, createMediaInputForFirstFrameReplace, createVideoInputForFrameExtraction, createVideoInputForVideoProcessing, deleteNode, duplicateNode, moveReference, openMediaPickerForNode, reorderReferences, removeAttachment, replaceFilesForNode, restoreAndRetryGeneration, runDepthConversion, runVideoFrameExtraction, runAudioExtraction, runVideoProcessing, runVideoFirstFrameReplace, runNode, runPromptNode, runModelCallNode, runReplicationNode, runPixverseGeneration, runViggleRemake, runViggleImageGeneration, runWithGenerationHistory, stopViggleImageGeneration, runViggleSwapDemo, runViggleSwapDemo2, stopViggleSwapDemo, setDrawer, setSelectedNodeId, setVideoAudioEnabled, unlinkReference, updateNodeData, updateReferenceAlias, updateReferencePurpose, updateReferenceRole, updateReplicationScope]);
+  }, [addFilesToNode, addViggleMaterialsForNode, beginHistoryTransaction, chooseFilesForNode, chooseViggleMaterialsForNode, commitHistoryTransaction, createConnectedNode, createMediaInputForFirstFrameReplace, createVideoInputForFrameExtraction, createVideoInputForVideoProcessing, deleteNode, duplicateNode, moveReference, nodeBounds, openMediaPickerForNode, reorderReferences, removeAttachment, replaceCanvasLive, replaceFilesForNode, restoreAndRetryGeneration, runDepthConversion, runVideoFrameExtraction, runAudioExtraction, runVideoProcessing, runVideoFirstFrameReplace, runNode, runPromptNode, runModelCallNode, runReplicationNode, runPixverseGeneration, runViggleRemake, runViggleImageGeneration, runWithGenerationHistory, stopViggleImageGeneration, runViggleSwapDemo, runViggleSwapDemo2, stopViggleSwapDemo, setDrawer, setSelectedEdgeIds, setSelectedGroupId, setSelectedGroupIds, setSelectedNodeId, setVideoAudioEnabled, unlinkReference, updateNodeData, updateReferenceAlias, updateReferencePurpose, updateReferenceRole, updateReplicationScope]);
 
   const onNodesChange = useCallback(
     (changes: NodeChange<ScatterNode>[]) => {
@@ -9228,6 +9533,27 @@ function App(): ReactElement {
   const generationRuns = useMemo(() => nodes
     .flatMap((node) => node.data.generationRunHistory || [])
     .sort((left, right) => Date.parse(right.startedAt) - Date.parse(left.startedAt)), [nodes]);
+  const workflowNodeMenuOptions = useMemo<Array<[WorkflowNodeKind, string]>>(() => [
+    ["task", t("startupBlank.task")],
+    ["model-call", t("workflow.modelCallNode")],
+    ["text-output", t("workflow.modelCallOutputNode")],
+    ["seedance-generation", t("workflow.seedanceGenerationNode")],
+    ["media-reference", t("workflow.mediaNode")],
+    ["audio-reference", t("workflow.audioNode")],
+    ["role-binding", t("workflow.roleBindingNode")],
+    ["reference-binding", t("workflow.referenceBindingNode")],
+    ["depth-conversion", t("workflow.depthNode")],
+    ["audio-extract", t("workflow.audioExtractNode")],
+    ["video-processing", t("workflow.videoProcessingNode")],
+    ["multitrack-editor", t("workflow.multitrackEditorNode")],
+    ["video-first-frame-replace", t("workflow.firstFrameReplaceNode")],
+    ["pixverse-image-generation", t("workflow.pixverseImageGenerationNode")],
+    ["pixverse-video-generation", t("workflow.pixverseVideoGenerationNode")],
+    ["viggle-remake", t("workflow.viggleRemakeNode")],
+    ["viggle-image-generation", t("workflow.viggleImageGenerationNode")],
+    ["viggle-swap-demo", t("workflow.viggleSwapDemoNode")],
+    ["viggle-swap-demo2", t("workflow.viggleSwapDemo2Node")]
+  ], [t]);
   const existingOutputNodeIds = useMemo(() => nodes.map((node) => node.id), [nodes]);
   const existingOutputAttachmentIds = useMemo(() => nodes.flatMap((node) => node.data.attachments.map((attachment) => attachment.id)), [nodes]);
   const selectGenerationRunOutput = useCallback((nodeId: string): void => {
@@ -9622,6 +9948,30 @@ function App(): ReactElement {
                             <Icon className={group.collapsed ? "is-collapsed" : ""} name="chevron-down" size={13} />
                           </button>
                         </span>
+                        {isSelected && !group.collapsed ? (
+                          <RadixDropdownMenu.Root>
+                            <RadixDropdownMenu.Trigger asChild>
+                              <button
+                                className="canvas-section-add-node nodrag nopan"
+                                type="button"
+                                aria-label={t("canvas.groupAddNode")}
+                                title={t("canvas.groupAddNode")}
+                                style={{ right: -14 * inverseZoom, top: "50%", transform: `translateY(-50%) scale(${inverseZoom})` }}
+                                onPointerDown={(event) => event.stopPropagation()}
+                              >
+                                <Icon name="plus-lg" size={15} />
+                              </button>
+                            </RadixDropdownMenu.Trigger>
+                            <RadixDropdownMenu.Portal>
+                              <RadixDropdownMenu.Content className="dropdown-content workflow-node-menu" side="right" sideOffset={8} align="center">
+                                <div className="canvas-group-add-menu-heading">{t("canvas.groupAddNode")}</div>
+                                {workflowNodeMenuOptions.map(([kind, label]) => (
+                                  <RadixDropdownMenu.Item key={kind} className="workflow-node-menu-item" onSelect={() => addNode(kind, group.id)}>{label}</RadixDropdownMenu.Item>
+                                ))}
+                              </RadixDropdownMenu.Content>
+                            </RadixDropdownMenu.Portal>
+                          </RadixDropdownMenu.Root>
+                        ) : null}
                         {isSelected && !group.collapsed && (["nw", "n", "ne", "e", "se", "s", "sw", "w"] as GroupResizeHandle[]).map((handle) => (
                           <span
                             key={handle}
@@ -9656,6 +10006,10 @@ function App(): ReactElement {
                     >
                       {selectedGroup ? (
                         <>
+                          <button type="button" onClick={() => duplicateCanvasGroup(selectedGroup.id)}>
+                            <Icon name="copy" size={14} />
+                            <span>{t("canvas.groupDuplicate")}</span>
+                          </button>
                           <button type="button" onClick={() => toggleAutoLayout(selectedGroup.id)}>
                             <Icon name="section-frame" size={14} />
                             <span>{t("canvas.groupLayout")}</span>
@@ -9835,27 +10189,7 @@ function App(): ReactElement {
                     </TooltipAnchor>
                     <RadixDropdownMenu.Portal>
                       <RadixDropdownMenu.Content className="dropdown-content workflow-node-menu" sideOffset={10} align="start">
-                        {([
-                          ["task", t("startupBlank.task")],
-                          ["model-call", t("workflow.modelCallNode")],
-                          ["text-output", t("workflow.modelCallOutputNode")],
-                          ["seedance-generation", t("workflow.seedanceGenerationNode")],
-                          ["media-reference", t("workflow.mediaNode")],
-                          ["audio-reference", t("workflow.audioNode")],
-                          ["role-binding", t("workflow.roleBindingNode")],
-                          ["reference-binding", t("workflow.referenceBindingNode")],
-                          ["depth-conversion", t("workflow.depthNode")],
-                          ["audio-extract", t("workflow.audioExtractNode")],
-                          ["video-processing", t("workflow.videoProcessingNode")],
-                          ["multitrack-editor", t("workflow.multitrackEditorNode")],
-                          ["video-first-frame-replace", t("workflow.firstFrameReplaceNode")],
-                          ["pixverse-image-generation", t("workflow.pixverseImageGenerationNode")],
-                          ["pixverse-video-generation", t("workflow.pixverseVideoGenerationNode")],
-                          ["viggle-remake", t("workflow.viggleRemakeNode")],
-                          ["viggle-image-generation", t("workflow.viggleImageGenerationNode")],
-                          ["viggle-swap-demo", t("workflow.viggleSwapDemoNode")],
-                          ["viggle-swap-demo2", t("workflow.viggleSwapDemo2Node")]
-                        ] as Array<[WorkflowNodeKind, string]>).map(([kind, label]) => (
+                        {workflowNodeMenuOptions.map(([kind, label]) => (
                           <RadixDropdownMenu.Item key={kind} className="workflow-node-menu-item" onSelect={() => addNode(kind)}>{label}</RadixDropdownMenu.Item>
                         ))}
                       </RadixDropdownMenu.Content>
@@ -10009,6 +10343,9 @@ function App(): ReactElement {
         onRestore={restoreHistoryVersionById}
         onCreateVersion={createNamedHistoryVersion}
         onSelectOutput={selectGenerationRunOutput}
+        onRestoreRun={(run) => { restoreGenerationRunConfiguration(run); }}
+        onRerun={restoreAndRerunGenerationRun}
+        onDeleteRun={deleteGenerationRun}
       />
       <CanvasGroupToolboxDialog
         open={groupToolboxOpen}

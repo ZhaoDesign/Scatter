@@ -146,6 +146,7 @@ const api = {
   createAutosaveHistoryVersion: (projectPath: string, document: ScatterDocument): Promise<HistoryVersion | null> => ipcRenderer.invoke("scatter:history-autosave", projectPath, document),
   createNamedHistoryVersion: (projectPath: string, document: ScatterDocument, label: string): Promise<HistoryVersion> => ipcRenderer.invoke("scatter:history-create-named", projectPath, document, label),
   restoreHistoryVersion: (projectPath: string, versionId: string, canvasId?: string): Promise<ScatterDocument> => ipcRenderer.invoke("scatter:history-restore", projectPath, versionId, canvasId),
+  deleteGenerationRunRecord: (projectPath: string, runId: string): Promise<void> => ipcRenderer.invoke("scatter:generation-run-delete", projectPath, runId),
   listCanvasGroupToolbox: (): Promise<CanvasGroupToolboxSummary[]> => ipcRenderer.invoke("scatter:canvas-group-toolbox-list"),
   saveCanvasGroupToolboxTemplate: (input: SaveCanvasGroupToolboxTemplateInput): Promise<CanvasGroupToolboxSummary[]> => ipcRenderer.invoke("scatter:canvas-group-toolbox-save", input),
   loadCanvasGroupToolboxTemplate: (projectPath: string, id: string): Promise<CanvasGroupToolboxTemplate | null> => ipcRenderer.invoke("scatter:canvas-group-toolbox-load", projectPath, id),
