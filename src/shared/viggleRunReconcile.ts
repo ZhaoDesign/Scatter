@@ -3,6 +3,7 @@ import type {
   ScatterEdge,
   ScatterNode,
   ViggleDurableRunRecord,
+  GenerationRunRecord,
   ViggleRunRecord,
   ViggleImageRunRecord,
   ViggleSwapDemoStageRecord
@@ -62,13 +63,80 @@ function outputNodeFor(record: ViggleDurableRunRecord, attachment: NonNullable<V
   };
 }
 
+function restoreOrphanedRemakeResult(document: ScatterDocument, record: ViggleDurableRunRecord): ScatterDocument {
+  const attachment = record.attachment;
+  if (!attachment) return document;
+
+  const baseOutputId = record.tracking.outputNodeId;
+  const alreadyRestored = document.nodes.find((node) => node.data.viggleTrace?.runId === record.tracking.runId);
+  let outputId = alreadyRestored?.id || baseOutputId;
+  const baseOccupied = document.nodes.find((node) => node.id === baseOutputId);
+  if (!alreadyRestored && baseOccupied?.data.attachments.length) {
+    const suffix = record.tracking.runId.slice(0, 8);
+    let collision = 0;
+    do {
+      outputId = `${baseOutputId}-viggle-${suffix}${collision ? `-${collision}` : ""}`;
+      collision += 1;
+    } while (document.nodes.some((node) => node.id === outputId));
+  }
+
+  const nextRecord = {
+    ...record,
+    tracking: {
+      ...record.tracking,
+      outputNodeId: outputId,
+      outputNodeSeed: { ...record.tracking.outputNodeSeed, id: outputId }
+    }
+  };
+  const output = outputNodeFor(nextRecord, attachment);
+  const previousRuns = document.nodes
+    .flatMap((node) => node.data.generationRunHistory || [])
+    .filter((run) => run.nodeId === record.tracking.nodeId);
+  const previousRun = previousRuns.find((run) => run.runId === record.tracking.runId);
+  const generationRun: GenerationRunRecord = {
+    runId: record.tracking.runId,
+    nodeId: record.tracking.nodeId,
+    nodeKind: "viggle-remake",
+    nodeTitle: record.tracking.generationSnapshot?.model || "Viggle Remake",
+    runNumber: previousRun?.runNumber ?? Math.max(0, ...previousRuns.map((run) => run.runNumber)) + 1,
+    status: record.status === "failed" || record.status === "submission-unknown" ? "failed"
+      : record.status === "stopped" ? "cancelled"
+        : record.status === "running" ? "running" : "completed",
+    startedAt: record.createdAt,
+    ...(record.status === "running" || record.status === "review" ? {} : { completedAt: record.updatedAt }),
+    prompt: record.tracking.generationSnapshot?.prompt,
+    model: record.tracking.generationSnapshot?.model || "Viggle Remake",
+    parameters: record.tracking.generationSnapshot?.parameters || {},
+    ...(record.tracking.generationSnapshot ? { generationSnapshot: record.tracking.generationSnapshot } : {}),
+    taskIds: record.jobId ? [record.jobId] : [],
+    outputs: [{ outputNodeId: outputId, index: 1, attachment }],
+    ...(typeof record.progress === "number" ? { progress: record.progress } : {}),
+    ...(record.queuePosition !== undefined ? { queuePosition: record.queuePosition } : {}),
+    ...(record.estimatedWaitSeconds !== undefined ? { estimatedWaitSeconds: record.estimatedWaitSeconds } : {}),
+    ...(record.error ? { error: String(record.error) } : {})
+  };
+  output.data.generationRunHistory = [
+    ...(output.data.generationRunHistory || []).filter((run) => run.runId !== generationRun.runId),
+    generationRun
+  ];
+
+  const nodes = document.nodes.some((node) => node.id === outputId)
+    ? document.nodes.map((node) => node.id === outputId ? output : node)
+    : [...document.nodes, output];
+  return { ...document, nodes };
+}
+
 function mergeOne(document: ScatterDocument, record: ViggleDurableRunRecord): ScatterDocument {
   if (!document.canvasId || record.tracking.canvasId !== document.canvasId) return document;
 
   let nodes = [...document.nodes];
   let edges = [...document.edges];
   let source = nodes.find((node) => node.id === record.tracking.nodeId);
-  if (!source) return document;
+  if (!source) {
+    return record.tracking.kind === "remake"
+      ? restoreOrphanedRemakeResult(document, record)
+      : document;
+  }
 
   let outputId = record.tracking.outputNodeId;
   if (record.attachment) {
