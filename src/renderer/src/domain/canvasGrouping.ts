@@ -180,6 +180,7 @@ export interface RenderedGroup extends CanvasBox {
   id: string;
   name: string;
   depth: number;
+  collapsed?: boolean;
   layout?: CanvasGroupLayout;
   appearance?: CanvasGroup["appearance"];
 }
@@ -194,7 +195,7 @@ export function renderedGroupFrames(
   const out: RenderedGroup[] = [];
   const walk = (group: CanvasGroup, depth: number): void => {
     const box = groupFrameBox(group, nodes, groups, boundsOf);
-    if (box) out.push({ ...box, id: group.id, name: group.name, depth, layout: group.layout, appearance: group.appearance });
+    if (box) out.push({ ...box, id: group.id, name: group.name, depth, collapsed: group.collapsed, layout: group.layout, appearance: group.appearance });
     for (const childId of group.childGroupIds) {
       const child = groups.find((g) => g.id === childId);
       if (child) walk(child, depth + 1);

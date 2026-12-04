@@ -90,6 +90,7 @@ import {
   planGroupAfterDrag,
   pruneGroupsAfterNodeRemoval,
   renderedGroupFrames,
+  unionBox,
   ungroupGroups,
   syncNodeGroupsToSections,
   type CanvasBox,
@@ -124,6 +125,7 @@ import { CanvasGroupInspector } from "./components/CanvasGroupInspector";
 import { useScatterStore } from "./store/scatterStore";
 import { createWorkflowNode, isPixverseGenerationKind } from "./domain/seedanceWorkflow";
 import { suggestBatchPositions, suggestNodePosition } from "./domain/nodePlacement";
+import { planCanvasGroupRun } from "./domain/canvasGroupRun";
 import { hasContinuousVideoSegmentCoverage, normalizeReplicationScopes, parseReplicationSections, replicationSectionSpecs, replicationScopeSectionSpecs, type ReplicationScopeKind } from "./domain/replicationSections";
 import { geminiPhotoReversePrompt, parseGeminiPhotoAnalysis } from "./domain/geminiPhotoAnalysis";
 import {
@@ -201,6 +203,13 @@ type QuickCreateKind = WorkflowNodeKind;
 type CanvasTool = "select" | "pan" | "section";
 type GroupResizeHandle = "n" | "ne" | "e" | "se" | "s" | "sw" | "w" | "nw";
 type ConnectedNodeSide = "left" | "right";
+type CanvasGroupExecutionState = {
+  status: "running" | "completed" | "partial-failure" | "cancelled";
+  completedNodeIds: string[];
+  totalNodeCount: number;
+  currentNodeIds?: string[];
+  failedNodeId?: string;
+};
 interface ConnectionStart {
   nodeId: string;
   handleType: "source" | "target";
@@ -924,7 +933,8 @@ function groupForDocument(group: CanvasGroup): CanvasGroup {
     id: group.id,
     name: group.name,
     nodeIds: [...group.nodeIds],
-    childGroupIds: [...group.childGroupIds]
+    childGroupIds: [...group.childGroupIds],
+    ...(group.collapsed ? { collapsed: true } : {})
   };
   if (group.bounds) doc.bounds = { ...group.bounds };
   if (group.parentGroupId) doc.parentGroupId = group.parentGroupId;
@@ -1223,6 +1233,11 @@ function App(): ReactElement {
   const [connectionNodePicker, setConnectionNodePicker] = useState<ConnectionNodePickerState | null>(null);
   const [canvasTool, setCanvasTool] = useState<CanvasTool>("select");
   const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
+  const [groupExecutionStates, setGroupExecutionStates] = useState<Record<string, CanvasGroupExecutionState>>({});
+  const groupCancelRequestedRef = useRef(new Set<string>());
+  const groupActiveNodeIds = useMemo(() => new Set(Object.values(groupExecutionStates)
+    .filter((state) => state.status === "running")
+    .flatMap((state) => state.currentNodeIds ?? [])), [groupExecutionStates]);
   const selectionStartRef = useRef<{ x: number; y: number } | null>(null);
   const selectedGroupId = selectedGroupIds[selectedGroupIds.length - 1] ?? null;
   const setSelectedGroupId = useCallback((groupId: string | null): void => {
@@ -1480,6 +1495,9 @@ function App(): ReactElement {
   [displayGroups, displayNodes]);
   const flowNodeIdsKey = useMemo(() => displayNodes.map((node) => node.id).join("\u0000"), [displayNodes]);
   const flowNodeIds = useMemo(() => new Set(flowNodeIdsKey ? flowNodeIdsKey.split("\u0000") : []), [flowNodeIdsKey]);
+  const collapsedNodeIds = useMemo(() => new Set(displayGroups
+    .filter((group) => group.collapsed)
+    .flatMap((group) => collectGroupMemberIds(group.id, displayGroups))), [displayGroups]);
   const traceEdgeId = historyPreviewActive ? null : hoveredEdgeId || selectedEdgeIds[selectedEdgeIds.length - 1] || null;
   const tracedEndpointIds = useMemo(() => {
     const edge = traceEdgeId ? displayEdges.find((candidate) => candidate.id === traceEdgeId) : undefined;
@@ -1513,20 +1531,21 @@ function App(): ReactElement {
         const insetLeft = Math.max(0, Math.min(size.width, left - node.position.x));
         style = { ...baseNode.style, clipPath: `inset(${insetTop}px ${insetRight}px ${insetBottom}px ${insetLeft}px)` };
       }
-      const selected = historyPreviewActive ? false : node.selected;
-      const className = [(node as ScatterNode & { className?: string }).className, tracedEndpointIds.has(node.id) ? "is-link-trace-endpoint" : ""].filter(Boolean).join(" ");
-      const signature = JSON.stringify([selected, className, style ?? baseNode.style ?? null]);
+      const hidden = collapsedNodeIds.has(node.id);
+      const selected = historyPreviewActive || hidden ? false : node.selected;
+      const className = [(node as ScatterNode & { className?: string }).className, tracedEndpointIds.has(node.id) ? "is-link-trace-endpoint" : "", groupActiveNodeIds.has(node.id) ? "is-group-run-current" : ""].filter(Boolean).join(" ");
+      const signature = JSON.stringify([selected, hidden, className, style ?? baseNode.style ?? null]);
       const cached = previousCache.get(node.id);
       const output = cached?.source === node && cached.signature === signature
         ? cached.output
-        : { ...node, ...(style ? { style } : {}), selected, className } as Node<ScatterNodeData>;
+        : { ...node, ...(style ? { style } : {}), hidden, selected, className } as Node<ScatterNodeData>;
       nextCache.set(node.id, { source: node, signature, output });
       return output;
     });
       flowNodeCacheRef.current = nextCache;
       return result as Node[];
     },
-    [clippingSections, displayNodes, historyPreviewActive, tracedEndpointIds]
+    [clippingSections, collapsedNodeIds, displayNodes, groupActiveNodeIds, historyPreviewActive, tracedEndpointIds]
   );
 
   const updateEdgeRoutePoints = useCallback((edgeId: string, routePoints: Array<{ x: number; y: number }>) => {
@@ -1590,7 +1609,8 @@ function App(): ReactElement {
       (historyPreviewActive ? [] : [selectedNodeId, hoveredNodeId, connectionPreview?.sourceId, connectionPreview?.targetId]).filter(Boolean) as string[]
     );
     const hasFocusedConnection = Boolean(traceEdgeId || activeNodeIds.size);
-    const validEdges = displayEdges.filter((edge) => flowNodeIds.has(edge.source) && flowNodeIds.has(edge.target));
+    const validEdges = displayEdges.filter((edge) => flowNodeIds.has(edge.source) && flowNodeIds.has(edge.target)
+      && !collapsedNodeIds.has(edge.source) && !collapsedNodeIds.has(edge.target));
     const canSelectEdges = !historyPreviewActive && !shiftSelectionActive;
     const renderedEdges = validEdges.map((edge) => ({
       ...edge,
@@ -1626,7 +1646,7 @@ function App(): ReactElement {
     }
 
     return renderedEdges;
-  }, [connectionPreview, displayEdges, flowNodeIds, historyPreviewActive, hoveredNodeId, selectedEdgeIds, selectedNodeId, shiftSelectionActive, t, traceEdgeId, updateEdgeRoutePoints]);
+  }, [collapsedNodeIds, connectionPreview, displayEdges, flowNodeIds, historyPreviewActive, hoveredNodeId, selectedEdgeIds, selectedNodeId, shiftSelectionActive, t, traceEdgeId, updateEdgeRoutePoints]);
 
   useEffect(() => {
     if ((drawer === "markdown" || drawer === "node") && !selectedNode) {
@@ -6702,11 +6722,29 @@ function App(): ReactElement {
     setConnectionNodePicker(null);
   }, [commitCanvasChange, connectionNodeOptions, connectionNodePicker, edges, nodes, normalizeReferenceNodes, setSelectedNodeId, t]);
   const renderedGroups = useMemo(
-    () => renderedGroupFrames(displayNodes, displayGroups, boundsOfNode),
+    () => {
+      const collapsedGroupIds = new Set(displayGroups.filter((group) => group.collapsed).map((group) => group.id));
+      const nestedUnderCollapsed = new Set<string>();
+      const collectCollapsedChildren = (groupId: string): void => {
+        const group = displayGroups.find((item) => item.id === groupId);
+        for (const childId of group?.childGroupIds ?? []) {
+          nestedUnderCollapsed.add(childId);
+          collectCollapsedChildren(childId);
+        }
+      };
+      collapsedGroupIds.forEach(collectCollapsedChildren);
+      return renderedGroupFrames(displayNodes, displayGroups, boundsOfNode)
+        .filter((frame) => !nestedUnderCollapsed.has(frame.id))
+        .map((frame) => frame.collapsed ? { ...frame, height: 42 } : frame);
+    },
     [displayNodes, displayGroups, boundsOfNode]
   );
   const selectedGroup = selectedGroupId ? groups.find((group) => group.id === selectedGroupId) ?? null : null;
   const selectedGroupBounds = selectedGroupId ? renderedGroups.find((group) => group.id === selectedGroupId) : undefined;
+  const selectionToolbarBounds = useMemo(() => {
+    if (selectedGroupBounds) return selectedGroupBounds;
+    return unionBox(selectedCanvasNodes.map((node) => ({ ...node.position, ...nodeBounds(node) })));
+  }, [selectedCanvasNodes, selectedGroupBounds]);
 
   // Upgrade old visual groups into persistent sections once their node geometry is measurable.
   useEffect(() => {
@@ -6781,6 +6819,216 @@ function App(): ReactElement {
     setSelectedGroupId(null);
     setStatus(t("canvas.ungrouped"));
   }, [commitCanvasChange, groups, selectedCanvasNodes, selectedGroupIds, setStatus, t]);
+
+  const runGroupAssistantBatch = useCallback(async (nodeIds: string[], groupName: string): Promise<boolean> => {
+    const current = useScatterStore.getState();
+    const activeProject = current.project;
+    if (!activeProject || !nodeIds.length || assistantRunInFlightRef.current) return false;
+    const taskNodes = nodeIds.map((id) => current.nodes.find((node) => node.id === id)).filter((node): node is ScatterNode => Boolean(node));
+    if (!taskNodes.length) return false;
+    const documents = taskNodes.map((node) => buildMarkdown(current.nodes, current.edges, node.id, "flow", activeProject.canvasName || activeProject.name, activeProject.path, language));
+    const markdown = documents.map((result, index) => `## ${taskNodes[index].data.title || t("drawer.unnamedTask")}\n\n${result.markdown}`).join("\n\n---\n\n");
+    const imagePaths = [...new Set(documents.flatMap((result) => result.imagePaths))];
+    if (isWindows) {
+      try {
+        await navigator.clipboard.writeText(markdown);
+        setStatus(t("status.manualRunnerCopied"));
+        return true;
+      } catch {
+        setStatus(t("status.manualRunnerCopyFailed"));
+        return false;
+      }
+    }
+    if (!(await ensureAccessibilityPermission())) return false;
+    assistantRunInFlightRef.current = true;
+    setRunningNodeId(taskNodes[0].id);
+    setStatus(t("status.sendingAssistant"));
+    try {
+      const result = await window.scatter.runAssistant({
+        provider: assistantProvider,
+        projectPath: activeProject.path,
+        threadName: `Scatter Group: ${groupName}`,
+        markdown,
+        imagePaths,
+        effort: taskNodes[0].data.effort || "xhigh",
+        planMode: documents.some((document) => document.planMode)
+      });
+      for (const node of taskNodes) markNodeRun(node.id, "flow");
+      if (result.provider === "codex") await refreshAchievements({ notify: true });
+      setStatus(t("status.sentAssistant"));
+      return true;
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : t("status.sendAssistantFailed"));
+      return false;
+    } finally {
+      setRunningNodeId(null);
+      assistantRunInFlightRef.current = false;
+    }
+  }, [assistantProvider, ensureAccessibilityPermission, isWindows, language, markNodeRun, refreshAchievements, setRunningNodeId, setStatus, t]);
+
+  const runGroupNode = useCallback(async (nodeId: string): Promise<boolean> => {
+    const node = useScatterStore.getState().nodes.find((item) => item.id === nodeId);
+    if (!node) return false;
+    const kind = node.data.nodeKind;
+    if (!kind || kind === "task") return await runNode(nodeId, "flow");
+    if (kind === "generic-prompt") await runPromptNode(nodeId);
+    else if (kind === "model-call") await runModelCallNode(nodeId);
+    else if (kind === "replication-analysis" || kind === "replication-comparison") await runReplicationNode(nodeId);
+    else if (kind === "depth-conversion") await runDepthConversion(nodeId);
+    else if (kind === "video-frame-extract") await runVideoFrameExtraction(nodeId);
+    else if (kind === "audio-extract") await runAudioExtraction(nodeId);
+    else if (kind === "video-processing") await runVideoProcessing(nodeId);
+    else if (kind === "video-first-frame-replace") await runVideoFirstFrameReplace(nodeId);
+    else if (isPixverseGenerationKind(kind)) await runPixverseGeneration(nodeId);
+    else if (kind === "viggle-remake") await runViggleRemake(nodeId);
+    else if (kind === "viggle-image-generation") await runViggleImageGeneration(nodeId);
+    else if (kind === "viggle-swap-demo") await runViggleSwapDemo(nodeId);
+    else if (kind === "viggle-swap-demo2") await runViggleSwapDemo2(nodeId);
+    else if (kind === "seedance-generation") {
+      setStatus(t("workflow.seedanceIntegrationPending"));
+      return false;
+    } else return true;
+
+    const latest = useScatterStore.getState().nodes.find((item) => item.id === nodeId);
+    if (!latest) return false;
+    return ![
+      latest.data.pixverseStatus,
+      latest.data.viggleStatus,
+      latest.data.viggleImageStatus,
+      latest.data.viggleSwapDemoStatus,
+      latest.data.viggleSwapDemo2Status,
+      latest.data.genericPromptStatus,
+      latest.data.modelStatus,
+      latest.data.replicationStatus,
+      latest.data.depthStatus,
+      latest.data.videoFrameExtractionStatus,
+      latest.data.audioExtractionStatus,
+      latest.data.videoProcessingStatus,
+      latest.data.videoFirstFrameReplaceStatus
+    ].some((status) => status === "error");
+  }, [runAudioExtraction, runDepthConversion, runModelCallNode, runNode, runPixverseGeneration, runPromptNode, runReplicationNode, runVideoFirstFrameReplace, runVideoFrameExtraction, runVideoProcessing, runViggleImageGeneration, runViggleRemake, runViggleSwapDemo, runViggleSwapDemo2, setStatus, t]);
+
+  const runCanvasGroup = useCallback(async (groupId: string): Promise<void> => {
+    if (useScatterStore.getState().document?.executionMode === "preview-only") {
+      setStatus(t("status.previewOnly"));
+      return;
+    }
+    const current = useScatterStore.getState();
+    const group = current.groups.find((item) => item.id === groupId);
+    if (!group || groupExecutionStates[groupId]?.status === "running") return;
+    const plan = planCanvasGroupRun(groupId, current.nodes, current.edges, current.groups);
+    if (plan.cycleNodeIds.length) {
+      setGroupExecutionStates((states) => ({
+        ...states,
+        [groupId]: { status: "partial-failure", completedNodeIds: [], totalNodeCount: 0, failedNodeId: plan.cycleNodeIds[0] }
+      }));
+      setStatus(t("canvas.groupRunCycle"));
+      return;
+    }
+    const runnableIds = plan.memberIds.filter((id) => {
+      const kind = current.nodes.find((node) => node.id === id)?.data.nodeKind;
+      return Boolean(kind && kind !== "image-reference" && kind !== "video-reference" && kind !== "audio-reference" && kind !== "media-reference" && kind !== "text-output" && kind !== "role-binding" && kind !== "reference-binding" && kind !== "multitrack-editor");
+    });
+    if (!runnableIds.length) {
+      setStatus(t("canvas.groupRunEmpty"));
+      return;
+    }
+    const previous = groupExecutionStates[groupId];
+    const resume = previous?.status === "partial-failure" || previous?.status === "cancelled";
+    const completed = new Set((resume ? previous?.completedNodeIds : []).filter((id) => runnableIds.includes(id)));
+    const total = runnableIds.length;
+    const setProgress = (patch: Partial<CanvasGroupExecutionState>): void => {
+      setGroupExecutionStates((states) => ({
+        ...states,
+        [groupId]: {
+          ...states[groupId],
+          status: "running",
+          completedNodeIds: [...completed],
+          totalNodeCount: total,
+          ...patch
+        }
+      }));
+    };
+    groupCancelRequestedRef.current.delete(groupId);
+    setGroupExecutionStates((states) => ({
+      ...states,
+      [groupId]: { status: "running", completedNodeIds: [...completed], totalNodeCount: total }
+    }));
+
+    for (const batch of plan.batches) {
+      if (groupCancelRequestedRef.current.has(groupId)) break;
+      const pending = batch.filter((id) => runnableIds.includes(id) && !completed.has(id));
+      const assistantIds = pending.filter((id) => current.nodes.find((node) => node.id === id)?.data.nodeKind === "task");
+      if (assistantIds.length) {
+        setProgress({ currentNodeIds: assistantIds, failedNodeId: undefined });
+        const ok = await runGroupAssistantBatch(assistantIds, group.name);
+        if (!ok) {
+          setGroupExecutionStates((states) => ({
+            ...states,
+            [groupId]: { status: "partial-failure", completedNodeIds: [...completed], totalNodeCount: total, failedNodeId: assistantIds[0] }
+          }));
+          return;
+        }
+        assistantIds.forEach((id) => completed.add(id));
+        setProgress({ completedNodeIds: [...completed], currentNodeIds: [] });
+      }
+
+      const workIds = pending.filter((id) => !assistantIds.includes(id));
+      let cursor = 0;
+      let failedNodeId: string | undefined;
+      const activeNodeIds = new Set<string>();
+      const worker = async (): Promise<void> => {
+        while (!failedNodeId && !groupCancelRequestedRef.current.has(groupId)) {
+          const id = workIds[cursor++];
+          if (!id) return;
+          activeNodeIds.add(id);
+          setProgress({ currentNodeIds: [...activeNodeIds], failedNodeId: undefined });
+          let ok = false;
+          try {
+            ok = await runGroupNode(id);
+          } catch (error) {
+            setStatus(error instanceof Error ? error.message : t("canvas.groupRunFailed"));
+          }
+          activeNodeIds.delete(id);
+          if (!ok) {
+            failedNodeId = id;
+            setProgress({ currentNodeIds: [...activeNodeIds] });
+            return;
+          }
+          completed.add(id);
+          setProgress({ completedNodeIds: [...completed], currentNodeIds: [...activeNodeIds] });
+        }
+      };
+      await Promise.all([worker(), worker()]);
+      if (failedNodeId) {
+        setGroupExecutionStates((states) => ({
+          ...states,
+          [groupId]: { status: "partial-failure", completedNodeIds: [...completed], totalNodeCount: total, failedNodeId }
+        }));
+        return;
+      }
+    }
+
+    const cancelled = groupCancelRequestedRef.current.has(groupId);
+    setGroupExecutionStates((states) => ({
+      ...states,
+      [groupId]: {
+        status: cancelled ? "cancelled" : "completed",
+        completedNodeIds: [...completed],
+        totalNodeCount: total,
+        currentNodeIds: []
+      }
+    }));
+    setStatus(t(cancelled ? "canvas.groupRunCancelled" : "canvas.groupRunCompleted"));
+  }, [groupExecutionStates, runGroupAssistantBatch, runGroupNode, setStatus, t]);
+
+  const cancelCanvasGroupRun = useCallback((groupId: string): void => {
+    groupCancelRequestedRef.current.add(groupId);
+  }, []);
+
+  const toggleGroupCollapsed = useCallback((groupId: string): void => {
+    commitCanvasChange({ groups: groups.map((group) => group.id === groupId ? { ...group, collapsed: !group.collapsed } : group) });
+  }, [commitCanvasChange, groups]);
 
   const createSectionInBounds = useCallback((bounds: CanvasBox) => {
     const state = useScatterStore.getState();
@@ -8971,6 +9219,12 @@ function App(): ReactElement {
                     const isSelected = !historyPreviewActive && (selectedGroupId === group.id || (selectedGroupId === null
                       && memberIds.length > 0
                       && memberIds.every((id) => selectedCanvasNodes.some((node) => node.id === id))));
+                    const runState = groupExecutionStates[group.id];
+                    const runStatusLabel = runState?.status === "running"
+                      ? t("canvas.groupRunProgress", { done: runState.completedNodeIds.length, total: runState.totalNodeCount })
+                      : runState?.status === "completed" ? t("canvas.groupRunCompleted")
+                        : runState?.status === "partial-failure" ? t("canvas.groupRunFailed")
+                          : runState?.status === "cancelled" ? t("canvas.groupRunCancelled") : "";
                     return (
                       <div
                         key={group.id}
@@ -9026,8 +9280,19 @@ function App(): ReactElement {
                               }}
                             />
                           ) : group.name}
+                          {runStatusLabel ? <span className={`canvas-section-run-status is-${runState?.status}`} title={runStatusLabel}>{runStatusLabel}</span> : null}
+                          <button
+                            className="canvas-section-collapse-toggle nodrag nopan"
+                            type="button"
+                            aria-label={group.collapsed ? t("canvas.groupExpand") : t("canvas.groupCollapse")}
+                            title={group.collapsed ? t("canvas.groupExpand") : t("canvas.groupCollapse")}
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={(event) => { event.stopPropagation(); toggleGroupCollapsed(group.id); }}
+                          >
+                            <Icon className={group.collapsed ? "is-collapsed" : ""} name="chevron-down" size={13} />
+                          </button>
                         </span>
-                        {isSelected && (["nw", "n", "ne", "e", "se", "s", "sw", "w"] as GroupResizeHandle[]).map((handle) => (
+                        {isSelected && !group.collapsed && (["nw", "n", "ne", "e", "se", "s", "sw", "w"] as GroupResizeHandle[]).map((handle) => (
                           <span
                             key={handle}
                             className={`canvas-section-resize-handle is-${handle}`}
@@ -9040,6 +9305,56 @@ function App(): ReactElement {
                     );
                   })}
                 </div>
+                {!historyPreviewActive && selectionToolbarBounds && viewportZoom >= 0.35 && (selectedGroup || selectedCanvasNodes.length > 0) ? (
+                  <div
+                    className="canvas-selection-toolbar-layer"
+                    style={{ transform: `translate(${displayViewport.x}px, ${displayViewport.y}px) scale(${displayViewport.zoom})` }}
+                  >
+                    <div
+                      className="canvas-selection-toolbar"
+                      style={{
+                        left: selectionToolbarBounds.x,
+                        top: selectionToolbarBounds.y * displayViewport.zoom + displayViewport.y < 68
+                          ? selectionToolbarBounds.y + selectionToolbarBounds.height + 12 / Math.max(displayViewport.zoom, 0.01)
+                          : selectionToolbarBounds.y - 54 / Math.max(displayViewport.zoom, 0.01),
+                        transform: `scale(${1 / Math.max(displayViewport.zoom, 0.01)})`,
+                        transformOrigin: "bottom left"
+                      }}
+                      role="toolbar"
+                      aria-label={t("canvas.arrange")}
+                      onPointerDown={(event) => event.stopPropagation()}
+                    >
+                      {selectedGroup ? (
+                        <>
+                          <button type="button" onClick={() => toggleAutoLayout(selectedGroup.id)}>
+                            <Icon name="section-frame" size={14} />
+                            <span>{t("canvas.groupLayout")}</span>
+                          </button>
+                          <button type="button" onClick={() => ungroupSelection()}>
+                            <Icon name="section-frame" size={14} />
+                            <span>{t("canvas.ungroup")}</span>
+                          </button>
+                          {groupExecutionStates[selectedGroup.id]?.status === "running" ? (
+                            <button type="button" onClick={() => cancelCanvasGroupRun(selectedGroup.id)}>
+                              <Icon name="x" size={14} />
+                              <span>{t("canvas.groupCancel")}</span>
+                            </button>
+                          ) : (
+                            <button type="button" onClick={() => void runCanvasGroup(selectedGroup.id)}>
+                              <Icon name="play" size={14} />
+                              <span>{groupExecutionStates[selectedGroup.id]?.status === "partial-failure" || groupExecutionStates[selectedGroup.id]?.status === "cancelled" ? t("canvas.groupResume") : t("canvas.groupRun")}</span>
+                            </button>
+                          )}
+                        </>
+                      ) : (
+                        <button type="button" onClick={() => groupSelection()}>
+                          <Icon name="section-frame" size={14} />
+                          <span>{t("canvas.group")}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : null}
                 <ReactFlow
                   nodes={flowNodes}
                   edges={flowEdges}

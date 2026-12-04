@@ -6902,6 +6902,56 @@ button.achievement-card.is-unlocked:focus-visible {
   cursor: grabbing;
 }
 
+.canvas-section-run-status {
+  display: inline-flex;
+  min-height: 18px;
+  align-items: center;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--color-background-sunken);
+  color: var(--color-text-subtle);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.canvas-section-run-status.is-running {
+  background: color-mix(in srgb, var(--color-primary) 12%, var(--color-background-raised));
+  color: var(--color-primary);
+}
+
+.canvas-section-run-status.is-completed {
+  background: color-mix(in srgb, #15965c 12%, var(--color-background-raised));
+  color: #168552;
+}
+
+.canvas-section-run-status.is-partial-failure {
+  background: color-mix(in srgb, #d13c3c 10%, var(--color-background-raised));
+  color: #b72f2f;
+}
+
+.canvas-section-collapse-toggle {
+  display: inline-grid;
+  width: 20px;
+  height: 20px;
+  flex: 0 0 20px;
+  place-items: center;
+  margin-left: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.canvas-section-collapse-toggle:hover {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.canvas-section-collapse-toggle .is-collapsed {
+  transform: rotate(-90deg);
+}
+
 .canvas-section-frame.is-selected .canvas-section-label {
   border-color: color-mix(in srgb, var(--color-primary) 32%, var(--color-border-divider));
   background: var(--color-primary-subtle);
@@ -6938,6 +6988,63 @@ button.achievement-card.is-unlocked:focus-visible {
 .canvas-section-resize-handle.is-s { bottom: 0; left: 50%; transform: translate(-50%, 50%); cursor: ns-resize; }
 .canvas-section-resize-handle.is-sw { bottom: 0; left: 0; transform: translate(-50%, 50%); cursor: nesw-resize; }
 .canvas-section-resize-handle.is-w { top: 50%; left: 0; transform: translate(-50%, -50%); cursor: ew-resize; }
+
+.react-flow__node.is-group-run-current {
+  filter: drop-shadow(0 0 8px color-mix(in srgb, var(--color-primary) 64%, transparent));
+}
+
+.canvas-selection-toolbar-layer {
+  position: absolute;
+  inset: var(--canvas-fixed-header-height) 0 0;
+  z-index: 24;
+  overflow: visible;
+  pointer-events: none;
+  transform-origin: 0 0;
+}
+
+.canvas-selection-toolbar {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 40px;
+  box-sizing: border-box;
+  padding: 4px;
+  border: 1px solid color-mix(in srgb, var(--color-text) 12%, var(--color-border-divider));
+  border-radius: 14px;
+  background: var(--color-background-raised);
+  box-shadow: 0 8px 24px rgb(24 29 38 / 14%), 0 2px 6px rgb(24 29 38 / 8%);
+  pointer-events: auto;
+}
+
+.canvas-selection-toolbar button {
+  display: inline-flex;
+  min-height: 32px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.canvas-selection-toolbar button:hover {
+  background: var(--color-interaction);
+  color: var(--color-primary);
+}
+
+.canvas-selection-toolbar button:focus-visible,
+.canvas-section-collapse-toggle:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+}
 
 .canvas-section-draw-overlay {
   position: absolute;

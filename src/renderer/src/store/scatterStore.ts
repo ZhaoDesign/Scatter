@@ -125,7 +125,8 @@ function cloneGroupForHistory(group: CanvasGroup): CanvasGroup {
     id: group.id,
     name: group.name,
     nodeIds: [...group.nodeIds],
-    childGroupIds: [...group.childGroupIds]
+    childGroupIds: [...group.childGroupIds],
+    ...(group.collapsed ? { collapsed: true } : {})
   };
   if (group.bounds) cloned.bounds = { ...group.bounds };
   if (group.parentGroupId) cloned.parentGroupId = group.parentGroupId;

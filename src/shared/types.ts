@@ -1450,6 +1450,8 @@ export interface CanvasGroup {
   nodeIds: string[];
   /** Nested child sections directly contained by this section. */
   childGroupIds: string[];
+  /** Collapse the group's visible frame while retaining its full saved geometry. */
+  collapsed?: boolean;
   /** Persistent canvas-space section rectangle. */
   bounds?: { x: number; y: number; width: number; height: number };
   parentGroupId?: string;
