@@ -1,4 +1,5 @@
 import { nanoid } from "nanoid";
+import { createDefaultDirectorScene } from "../../../shared/types";
 import type {
   ReferenceFieldId,
   ScatterNode,
@@ -87,6 +88,9 @@ export function defaultNodeData(kind: WorkflowNodeKind, title: string, body = ""
       viggleSwapDemo2Prompt: "",
       viggleSwapDemo2EnhanceMode: "normal" as const,
       viggleSwapDemo2Watermark: false
+    } : {}),
+    ...(kind === "director-desk" ? {
+      directorScene: createDefaultDirectorScene()
     } : {}),
     ...(isPixverseGenerationKind(kind) ? {
       pixverseMode: kind === "pixverse-image-generation" ? "image" as const : "video" as const,

@@ -115,6 +115,8 @@ import { Topbar } from "./components/Topbar";
 import { RightDrawer } from "./components/RightDrawer";
 import { MediaPicker } from "./components/MediaPicker";
 import { MultitrackEditor } from "./components/timeline/MultitrackEditor";
+import { DirectorDesk } from "./components/directorDesk/DirectorDesk";
+import { useDirectorDeskStore } from "./lib/directorDeskStore";
 import { TaskNode, setTaskNodeActions } from "./components/TaskNode";
 import { DropdownMenu, DropdownMenuItem } from "./components/ui/dropdown-menu";
 import { Icon } from "./components/ui/icon";
@@ -1439,6 +1441,11 @@ function App(): ReactElement {
     () => timelineEditorNodeId ? nodes.find((node) => node.id === timelineEditorNodeId && node.data.nodeKind === "multitrack-editor") || null : null,
     [nodes, timelineEditorNodeId]
   );
+  const directorDeskOpenNodeId = useDirectorDeskStore((state) => state.openNodeId);
+  const directorDeskNode = useMemo(
+    () => directorDeskOpenNodeId ? nodes.find((node) => node.id === directorDeskOpenNodeId && node.data.nodeKind === "director-desk") || null : null,
+    [nodes, directorDeskOpenNodeId]
+  );
   const timelineConnectedAttachments = useMemo(() => {
     if (!timelineEditorNodeId) return [] as Attachment[];
     return edges.filter((edge) => edge.target === timelineEditorNodeId)
@@ -2653,7 +2660,8 @@ function App(): ReactElement {
       "viggle-image-generation": t("workflow.viggleImageGenerationNode"),
       "viggle-swap-demo": t("workflow.viggleSwapDemoNode"),
       "viggle-swap-demo2": t("workflow.viggleSwapDemo2Node"),
-      "multitrack-editor": t("workflow.multitrackEditorNode")
+      "multitrack-editor": t("workflow.multitrackEditorNode"),
+      "director-desk": t("workflow.directorDeskNode")
     };
     const node = kind === "task"
       ? emptyNode(preferred, nodes, t)
@@ -8122,6 +8130,11 @@ function App(): ReactElement {
       },
       openNodeDetail: (nodeId: string) => { setSelectedNodeId(nodeId); setDrawer("node"); },
       openTimelineEditor: (nodeId: string) => { beginHistoryTransaction(); setTimelineEditorNodeId(nodeId); },
+      openDirectorDesk: (nodeId: string) => {
+        const target = useScatterStore.getState().nodes.find((node) => node.id === nodeId);
+        if (!target || target.data.nodeKind !== "director-desk") return;
+        useDirectorDeskStore.getState().openDirectorDesk(nodeId, target.data.directorScene);
+      },
       openVigglePresets: (nodeId: string) => { setPresetsNodeId(nodeId); setPresetsOpen(true); },
       updateReferenceAlias,
       updateReferencePurpose,
@@ -8804,6 +8817,17 @@ function App(): ReactElement {
       selectCanvasNode(node.id);
     },
     [selectCanvasNode]
+  );
+
+  const handleNodeDoubleClick = useCallback(
+    (_event: React.MouseEvent, node: Node) => {
+      const kind = (node.data as { nodeKind?: string } | undefined)?.nodeKind;
+      if (kind !== "director-desk") return;
+      const target = useScatterStore.getState().nodes.find((item) => item.id === node.id);
+      if (!target) return;
+      useDirectorDeskStore.getState().openDirectorDesk(node.id, target.data.directorScene);
+    },
+    []
   );
 
   const handlePaneClick = useCallback(() => {
@@ -9552,7 +9576,8 @@ function App(): ReactElement {
     ["viggle-remake", t("workflow.viggleRemakeNode")],
     ["viggle-image-generation", t("workflow.viggleImageGenerationNode")],
     ["viggle-swap-demo", t("workflow.viggleSwapDemoNode")],
-    ["viggle-swap-demo2", t("workflow.viggleSwapDemo2Node")]
+    ["viggle-swap-demo2", t("workflow.viggleSwapDemo2Node")],
+    ["director-desk", t("workflow.directorDeskNode")]
   ], [t]);
   const existingOutputNodeIds = useMemo(() => nodes.map((node) => node.id), [nodes]);
   const existingOutputAttachmentIds = useMemo(() => nodes.flatMap((node) => node.data.attachments.map((attachment) => attachment.id)), [nodes]);
@@ -10062,6 +10087,7 @@ function App(): ReactElement {
                   elementsSelectable={!historyPreviewActive}
                   reconnectRadius={16}
                   onNodeClick={handleNodeClick}
+                  onNodeDoubleClick={handleNodeDoubleClick}
                   onPaneClick={handlePaneClick}
                   onSelectionStart={handleSelectionStart}
                   onSelectionEnd={handleSelectionEnd}
@@ -10301,6 +10327,15 @@ function App(): ReactElement {
           onCompositionChange={(composition: TimelineComposition) => updateNodeData(timelineEditorNode.id, { timelineComposition: composition })}
           onNodePatch={(patch) => updateNodeData(timelineEditorNode.id, patch)}
           onExportComplete={(attachment) => handleTimelineExportComplete(timelineEditorNode.id, attachment)}
+        />,
+        document.body
+      ) : null}
+      {directorDeskNode && project ? createPortal(
+        <DirectorDesk
+          key={directorDeskNode.id}
+          nodeId={directorDeskNode.id}
+          initialScene={directorDeskNode.data.directorScene}
+          onClose={() => useDirectorDeskStore.getState().closeDirectorDesk()}
         />,
         document.body
       ) : null}

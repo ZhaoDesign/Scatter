@@ -27,6 +27,14 @@ export default defineConfig({
   },
   renderer: {
     root: resolve(__dirname, "src/renderer"),
-    plugins: [react()]
+    plugins: [react()],
+    build: {
+      // 动作预设 GLB 必须内联成 data: URL：打包后 renderer 走 file://，
+      // fetch 读不到磁盘上的 .glb 文件；内联后 GLTFLoader.loadAsync(dataUrl)
+      // 在 dev（http）与打包后（file://）都能读。只内联 directorDesk/motion
+      // 下的 GLB，其余资源保持原有行为。
+      assetsInlineLimit: (filePath) =>
+        filePath.includes("directorDesk/motion/") && filePath.endsWith(".glb")
+    }
   }
 });

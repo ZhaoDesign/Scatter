@@ -349,7 +349,8 @@ export type WorkflowNodeKind =
   | "viggle-image-generation"
   | "viggle-swap-demo"
   | "viggle-swap-demo2"
-  | "multitrack-editor";
+  | "multitrack-editor"
+  | "director-desk";
 
 export type TimelineTrackKind = "video" | "audio" | "text";
 
@@ -1172,6 +1173,246 @@ export interface StripVideoAudioResult {
   attachment: Attachment;
 }
 
+/**
+ * 3D 导演台场景数据（DirectorSceneData，version: 1）。
+ *
+ * 来源：storyai-3d-director-desk 的 DirectorProject v1，按 Scatter 风格重命名并收敛——
+ * 只保留第 0/1 步地基需要的字段：角色 / 几何体道具 / 机位 / 分镜帧 / 当前机位。
+ * 全部字段均为新增可选字段（节点 data 上的 `directorScene` 本身也是可选的），
+ * 旧项目缺失时按 `createDefaultDirectorScene()` 补齐，向后兼容。
+ * 注意：分镜帧缩略图以 dataUrl 直接存进节点 data（与 storyai 相同做法），
+ * 不要再写进 localStorage；截图过大时由导演台在拍摄端先降采样。
+ */
+export type DirectorVector3 = [number, number, number];
+
+/** 程序化素体人偶的 8 档体型（与 storyai 的 8 体型对应，比例参数见 rig.ts）。 */
+export type DirectorBodyType =
+  | "mannequin"
+  | "female"
+  | "broad"
+  | "muscular"
+  | "slim"
+  | "teen"
+  | "child"
+  | "chibi";
+
+/** 静态姿势预设 id。地基先实现 6 个，其余 14 个（t-pose / run / kneel 等）留接口，见 rig.ts。 */
+export type DirectorPosePresetId = "stand" | "walk" | "sit" | "crouch" | "wave" | "point";
+
+export type DirectorPropGeometry = "box" | "sphere" | "cylinder" | "imported";
+
+export type DirectorModelFormat = "fbx" | "obj" | "glb" | "gltf";
+
+/** 角色动作的循环方式：loop 循环播放，oneshot 播一次后回到静态姿势。 */
+export type DirectorMotionClipKind = "loop" | "oneshot";
+
+/** 角色动作的来源：preset 为内置预设，imported 为用户导入的文件。 */
+export type DirectorMotionClipSource = "preset" | "imported";
+
+/**
+ * 角色动作引用（只存元数据 + 文件引用，不存动画 clip 本身）。
+ * 取舍：AnimationClip 含逐帧关键帧数据（一个 2.5s 动作约 195 轨 × 76 帧），
+ * 塞进节点 data 会让工程文件爆炸；内置预设的 clip 由 motionPresets.ts 按 id
+ * 现场加载 + 重定向，用户导入的动作文件复制进项目 `.scatter/assets` 后按
+ * assetRelativePath 引用，打开工程时再读文件重建 clip（见 motionPlayer.ts）。
+ */
+export interface DirectorMotionClipRef {
+  id: string;
+  name: string;
+  source: DirectorMotionClipSource;
+  /** source === "preset" 时为预设 id（见 motionPresets.ts 的 MOTION_PRESETS）。 */
+  presetId?: string;
+  /** source === "imported" 时为用户导入的文件格式。 */
+  format?: "fbx" | "glb" | "bvh";
+  fileName?: string;
+  /** 用户导入的动作文件在 `.scatter/assets` 下的相对路径（见 motionPlayer.persistImportedMotionFile）。 */
+  assetRelativePath?: string;
+  durationSeconds: number;
+  kind: DirectorMotionClipKind;
+  /** 源文件里的动作名（如 `Walk_Loop`；导入文件可能含多个动作时以此为准）。 */
+  sourceClipName?: string;
+  /** 走/跑类动作的根运动速度（米/秒，0 表示原地）；源文件本身不含位移时由播放层合成。 */
+  rootMotionSpeedMps?: number;
+}
+
+export interface DirectorCharacterData {
+  id: string;
+  name: string;
+  bodyType: DirectorBodyType;
+  position: DirectorVector3;
+  rotation: DirectorVector3;
+  scale: DirectorVector3;
+  /** 当前静态姿势预设；手动改关节角时仍保留上次预设名（与 storyai 一致的小不一致，见调研 §7.6）。 */
+  pose: DirectorPosePresetId;
+  /** 逐关节角度覆盖（度），key 形如 `mixamorig:LeftArm.x`，见 rig.ts 的 applyPoseAngles。 */
+  poseAngles?: Record<string, number>;
+  color?: string;
+  visible?: boolean;
+  /** 群演阵列 id：同组群演共享一个 crowdId；null/缺失表示独立角色。 */
+  crowdId?: string | null;
+  /** 该角色可用的动作（内置预设只记 presetId，用户导入的记文件引用）；播放态只存在运行时，不持久化。 */
+  motionClips?: DirectorMotionClipRef[];
+  /** 当前选中的动作 id（motionClips 里的 id；null 表示无动作/静态姿势）。 */
+  activeMotionId?: string | null;
+}
+
+export interface DirectorPropData {
+  id: string;
+  name: string;
+  geometry: DirectorPropGeometry;
+  position: DirectorVector3;
+  rotation: DirectorVector3;
+  scale: DirectorVector3;
+  color?: string;
+  visible?: boolean;
+  /** 用户导入的模型（FBX / OBJ / GLB）：以 data URL 存进节点 data，随工程一起保存。 */
+  modelUrl?: string;
+  modelFileName?: string;
+  modelFormat?: DirectorModelFormat;
+}
+
+export interface DirectorCameraData {
+  id: string;
+  name: string;
+  position: DirectorVector3;
+  target: DirectorVector3;
+  fov: number;
+  visible?: boolean;
+}
+
+export interface DirectorStoryboardFrame {
+  id: string;
+  cameraId: string;
+  /** 视口截图（JPEG dataUrl，拍摄端已降采样到 480px 宽，注意体积）。 */
+  thumbnail: string;
+  /** 拍摄时机位参数快照，改机位后可据此同步分镜帧（联动层在后续步骤做）。 */
+  cameraSnapshot: {
+    position: DirectorVector3;
+    target: DirectorVector3;
+    fov: number;
+  };
+  /**
+   * 机位参数被改后快照已同步、缩略图还是旧机位拍的，需要重拍。
+   * updateCamera 改 position/target/fov 时置 true；重拍成功后清掉。
+   * 旧帧缺失时按 false（不待重拍）处理，向后兼容。
+   */
+  staleThumbnail?: boolean;
+  createdAt: number;
+}
+
+export interface DirectorSceneData {
+  version: 1;
+  characters: DirectorCharacterData[];
+  props: DirectorPropData[];
+  cameras: DirectorCameraData[];
+  storyboardFrames: DirectorStoryboardFrame[];
+  activeCameraId: string | null;
+  /** 全景背景：已降采样的 JPEG dataUrl（最长边 2048、质量 0.8，见 directorDeskStore.processPanoramaFile），不要存原图。 */
+  panoramaImage?: string | null;
+  /** 全景图原文件名（只做展示用）。 */
+  panoramaFileName?: string | null;
+  /** 全景图降采样后的宽高（展示用）。 */
+  panoramaWidth?: number | null;
+  panoramaHeight?: number | null;
+  /** 群演“整体移动”开关：打开后视口里拖动任一群演，整组按同一位移跟随。 */
+  crowdMoveTogether?: boolean;
+}
+
+export function createDefaultDirectorScene(): DirectorSceneData {
+  return {
+    version: 1,
+    characters: [
+      {
+        id: "director-character-1",
+        name: "角色 1",
+        bodyType: "mannequin",
+        position: [0, 0, 0],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        pose: "stand",
+        color: "#8dadec",
+        visible: true
+      }
+    ],
+    props: [],
+    cameras: [
+      {
+        id: "director-camera-1",
+        name: "机位 1",
+        position: [0, 1.55, 5.4],
+        target: [0, 1.05, 0],
+        fov: 50,
+        visible: true
+      }
+    ],
+    storyboardFrames: [],
+    activeCameraId: "director-camera-1",
+    panoramaImage: null,
+    panoramaFileName: null,
+    panoramaWidth: null,
+    panoramaHeight: null,
+    crowdMoveTogether: false
+  };
+}
+
+function isDirectorVector3(value: unknown): value is DirectorVector3 {
+  return (
+    Array.isArray(value) &&
+    value.length === 3 &&
+    value.every((item) => typeof item === "number" && Number.isFinite(item))
+  );
+}
+
+/** 导入工程 JSON 时的形状校验（storyai 的 importProjectJson 无校验会直接炸掉，见调研 §7.2）。 */
+export function isDirectorSceneData(value: unknown): value is DirectorSceneData {
+  if (typeof value !== "object" || value === null) return false;
+  const scene = value as Record<string, unknown>;
+  if (scene.version !== 1) return false;
+  if (!Array.isArray(scene.characters) || !Array.isArray(scene.props)) return false;
+  if (!Array.isArray(scene.cameras) || !Array.isArray(scene.storyboardFrames)) return false;
+  if (scene.activeCameraId !== null && typeof scene.activeCameraId !== "string") return false;
+  if (
+    scene.panoramaImage !== undefined &&
+    scene.panoramaImage !== null &&
+    typeof scene.panoramaImage !== "string"
+  ) {
+    return false;
+  }
+  if (
+    scene.panoramaFileName !== undefined &&
+    scene.panoramaFileName !== null &&
+    typeof scene.panoramaFileName !== "string"
+  ) {
+    return false;
+  }
+  if (scene.crowdMoveTogether !== undefined && typeof scene.crowdMoveTogether !== "boolean") {
+    return false;
+  }
+  return scene.characters.every((character) => {
+    if (
+      typeof character !== "object" ||
+      character === null ||
+      typeof (character as Record<string, unknown>).id !== "string" ||
+      !isDirectorVector3((character as Record<string, unknown>).position)
+    ) {
+      return false;
+    }
+    const motionClips = (character as Record<string, unknown>).motionClips;
+    if (motionClips !== undefined && !Array.isArray(motionClips)) return false;
+    const crowdId = (character as Record<string, unknown>).crowdId;
+    if (crowdId !== undefined && crowdId !== null && typeof crowdId !== "string") return false;
+    const activeMotionId = (character as Record<string, unknown>).activeMotionId;
+    if (
+      activeMotionId !== undefined &&
+      activeMotionId !== null &&
+      typeof activeMotionId !== "string"
+    ) {
+      return false;
+    }
+    return true;
+  });
+}
+
 export interface ScatterNodeData extends Record<string, unknown> {
   /** `task` keeps the original Scatter node schema; other values are workflow cards. */
   nodeKind?: WorkflowNodeKind;
@@ -1269,6 +1510,8 @@ export interface ScatterNodeData extends Record<string, unknown> {
   videoFirstFrameReplaceImageOrder?: string[];
   /** Frame-accurate local multitrack composition stored with its editor node. */
   timelineComposition?: TimelineComposition;
+  /** 3D 导演台场景（仅 `director-desk` 节点使用；缺失时按默认场景补齐）。 */
+  directorScene?: DirectorSceneData;
   timelineStatus?: "idle" | "exporting" | "completed" | "error";
   timelineProgress?: number;
   timelineError?: string;

@@ -103,6 +103,8 @@
     "@radix-ui/react-dialog": "^1.1.15",
     "@radix-ui/react-dropdown-menu": "^2.1.16",
     "@radix-ui/react-switch": "^1.2.6",
+    "@react-three/drei": "^10.7.9",
+    "@react-three/fiber": "^9.8.2",
     "@xyflow/react": "^12.9.3",
     "clsx": "^2.1.1",
     "electron-updater": "^6.8.3",
@@ -110,12 +112,14 @@
     "onnxruntime-node": "^1.31.1",
     "react": "^19.2.1",
     "react-dom": "^19.2.1",
+    "three": "^0.187.0",
     "zustand": "^5.0.9"
   },
   "devDependencies": {
     "@types/node": "^24.10.1",
     "@types/react": "^19.2.7",
     "@types/react-dom": "^19.2.3",
+    "@types/three": "^0.187.0",
     "@vitejs/plugin-react": "^5.1.2",
     "electron": "^39.2.7",
     "electron-builder": "^26.8.1",

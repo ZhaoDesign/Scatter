@@ -14,6 +14,7 @@ export interface NodeRuntimeActions {
   addViggleMaterialsForNode: (nodeId: string, files: FileList | File[], source: "upload" | "drop" | "paste") => Promise<void>;
   openMediaPickerForNode?: (nodeId: string) => void;
   openTimelineEditor?: (nodeId: string) => void;
+  openDirectorDesk?: (nodeId: string) => void;
   addFilesToNode: (nodeId: string, files: FileList | File[], source: "upload" | "drop" | "paste", accept?: MediaAccept) => Promise<void>;
   replaceFilesForNode: (nodeId: string, files: FileList | File[], source: "upload" | "drop" | "paste", accept?: MediaAccept) => Promise<void>;
   removeAttachment: (nodeId: string, attachmentId: string) => void;
