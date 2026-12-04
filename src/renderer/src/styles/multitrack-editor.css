@@ -37,10 +37,17 @@
   z-index: 1400;
   inset: 0;
   display: grid;
-  grid-template-rows: 58px 48px minmax(230px, 1fr) minmax(280px, 43vh) 3px;
+  grid-template-rows: 58px 42px minmax(230px, 1fr) minmax(240px, 43vh) 3px;
   color: var(--color-text-primary);
   background: var(--color-background-page);
   font-size: var(--text-13);
+  /* Xiaoyunque brand for the timeline playhead / snap guide:
+     light #aa80ff, dark #945eff (figma tokens, verified). */
+  --timeline-brand: #aa80ff;
+}
+
+:root[data-theme="dark"] .multitrack-editor-overlay {
+  --timeline-brand: #945eff;
 }
 
 .multitrack-editor-header,
@@ -215,6 +222,7 @@
 }
 
 .timeline-preview-stage {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -229,10 +237,40 @@
 }
 
 .timeline-preview-stage video {
+  position: absolute;
+  inset: 0;
   display: block;
   max-width: 100%;
   max-height: 100%;
+  margin: auto;
   object-fit: contain;
+}
+
+/* Text-track preview: rendered as an overlay, like the export drawtext. */
+.timeline-preview-text {
+  position: absolute;
+  z-index: 3;
+  left: 0;
+  right: 0;
+  padding: 0 24px;
+  text-align: center;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, .85);
+  pointer-events: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.timeline-preview-text.is-top {
+  top: 8%;
+}
+
+.timeline-preview-text.is-center {
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.timeline-preview-text.is-bottom {
+  bottom: 8%;
 }
 
 .timeline-preview-stage audio {
@@ -405,7 +443,7 @@
 .multitrack-editor-bottom {
   display: grid;
   grid-template-columns: 172px minmax(0, 1fr);
-  grid-template-rows: 40px minmax(0, 1fr);
+  grid-template-rows: 42px minmax(0, 1fr);
   min-height: 0;
   overflow: hidden;
   background: color-mix(in srgb, var(--color-background-sunken) 38%, var(--color-background-page));
@@ -440,6 +478,13 @@
   overflow: auto;
   scrollbar-color: color-mix(in srgb, var(--color-text-subtle) 35%, transparent) transparent;
   scrollbar-width: thin;
+}
+
+/* Positioned wrapper for ruler + rows + playhead + markers + snap guide so
+   the playhead can span the ruler and every track in one overlay. */
+.timeline-content {
+  position: relative;
+  min-height: 100%;
 }
 
 .timeline-track-labels {
@@ -531,13 +576,38 @@
   border: 1px solid color-mix(in srgb, var(--color-primary) 72%, white);
   border-radius: 6px;
   background-color: color-mix(in srgb, var(--color-primary) 42%, var(--color-background-surface));
-  background-position: center;
-  background-repeat: repeat-x;
-  background-size: auto 100%;
   color: #fff;
   cursor: grab;
   touch-action: none;
   user-select: none;
+  transition: outline-color 300ms cubic-bezier(0.1, 0.6, 0.37, 0.98), box-shadow 300ms cubic-bezier(0.1, 0.6, 0.37, 0.98);
+}
+
+/* Cropped filmstrip for this clip's source range (inline background-size /
+   position). The old rule repeat-x tiled the whole 5x4 sprite across the
+   clip, which is why the strip looked like squashed repeated tiles. */
+.timeline-clip-filmstrip {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+/* Readability shade over the filmstrip, kept separate from the strip. */
+.timeline-clip-video::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(0deg, rgba(0, 0, 0, .62), transparent 58%);
+  pointer-events: none;
+}
+
+/* Xiaoyunque strip heights: audio/text tracks are 20px, so their clips sit
+   almost flush (2px inset) instead of the old 8px. */
+.timeline-clip-audio,
+.timeline-clip-text {
+  top: 2px;
+  bottom: 2px;
 }
 
 .timeline-clip:active {
@@ -576,6 +646,12 @@
   white-space: nowrap;
 }
 
+.timeline-clip-audio .timeline-clip-label,
+.timeline-clip-text .timeline-clip-label {
+  max-height: 100%;
+  padding: 1px 6px;
+}
+
 .timeline-waveform {
   position: absolute;
   inset: 15% 6px 22%;
@@ -587,6 +663,10 @@
   pointer-events: none;
 }
 
+.timeline-clip-audio .timeline-waveform {
+  inset: 2px 6px;
+}
+
 .timeline-waveform i {
   flex: 1;
   min-width: 1px;
@@ -595,25 +675,29 @@
   background: #fff;
 }
 
+/* Xiaoyunque trim handles are 8px wide and always visible — the old
+   opacity-0-until-hover handles were undiscoverable and impossible to grab
+   on 20px tracks. */
 .timeline-clip-trim {
   position: absolute;
   z-index: 3;
   top: 0;
   bottom: 0;
-  width: 7px;
+  width: 8px;
   min-width: 0 !important;
   min-height: 0 !important;
   padding: 0 !important;
   border: 0 !important;
   border-radius: 0 !important;
-  background: rgba(255,255,255,.5) !important;
+  background: rgba(255, 255, 255, .65) !important;
   cursor: ew-resize;
-  opacity: 0;
+  opacity: 1;
+  transition: background-color 100ms cubic-bezier(0.1, 0.6, 0.37, 0.98), opacity 100ms cubic-bezier(0.1, 0.6, 0.37, 0.98);
 }
 
 .timeline-clip:hover .timeline-clip-trim,
 .timeline-clip.is-selected .timeline-clip-trim {
-  opacity: 1;
+  background: #fff !important;
 }
 
 .timeline-clip-trim-start {
@@ -624,44 +708,110 @@
   right: 0;
 }
 
+/* Xiaoyunque playhead: 2px brand line spanning ruler + all tracks, 10x10
+   diamond handle at the top, frame badge below it. Draggable — the old one
+   was 1px red with pointer-events: none. */
 .timeline-playhead {
   position: absolute;
-  z-index: 5;
+  z-index: 7;
   top: 0;
   bottom: 0;
-  width: 1px;
-  background: #f04a61;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--timeline-brand);
+  cursor: ew-resize;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.timeline-playhead-diamond {
+  position: absolute;
+  top: 3px;
+  left: 50%;
+  width: 10px;
+  height: 10px;
+  border: 1px solid #fff;
+  border-radius: 2px;
+  background: var(--timeline-brand);
+  transform: translateX(-50%) rotate(45deg);
+}
+
+.timeline-playhead-badge {
+  position: absolute;
+  top: 15px;
+  left: 5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--timeline-brand);
+  color: #fff;
+  font-size: 10px;
+  line-height: 1.5;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
   pointer-events: none;
 }
 
-.timeline-playhead > span {
+/* Snap guide: shown while dragging when a clip edge snaps to a frame. */
+.timeline-snap-guide {
   position: absolute;
-  top: -2px;
-  left: -5px;
-  width: 11px;
-  height: 11px;
-  border: 2px solid white;
-  border-radius: 50%;
-  background: #f04a61;
-}
-
-.timeline-playhead > i {
-  position: absolute;
+  z-index: 6;
   top: 0;
   bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--timeline-brand);
+  opacity: .85;
+  pointer-events: none;
+}
+
+/* Timecode bubble while dragging a clip or a trim handle. */
+.timeline-trim-bubble {
+  position: absolute;
+  z-index: 8;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, .85);
+  color: #fff;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  transform: translate(-50%, -100%);
+}
+
+/* Markers live in one overlay layer now — the old code rendered them inside
+   every track row, so each marker was drawn once per track. */
+.timeline-markers-overlay {
+  position: absolute;
   left: 0;
-  width: 1px;
-  background: #f04a61;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  pointer-events: none;
 }
 
 .timeline-marker {
   position: absolute;
-  z-index: 2;
   top: 0;
   bottom: 0;
   width: 2px;
   background: #dfa72a;
   pointer-events: none;
+}
+
+/* Visible feedback when a move is rejected (overlap / locked track) — the
+   old code silently returned the unchanged composition. */
+@keyframes timeline-reject-shake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-3px); }
+  75% { transform: translateX(3px); }
+}
+
+.timeline-clip.is-rejected {
+  animation: timeline-reject-shake 300ms cubic-bezier(0.1, 0.6, 0.37, 0.98);
+  outline: 2px solid var(--color-danger, #d44343);
+  outline-offset: 1px;
 }
 
 .timeline-loading {

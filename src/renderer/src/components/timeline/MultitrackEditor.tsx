@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type PointerEvent as ReactPointerEvent } from "react";
 import { nanoid } from "nanoid";
 import type {
   Attachment,
@@ -17,7 +17,9 @@ import {
   addTimelineTrack,
   addTimelineTransition,
   deleteTimelineClip,
+  findTimelineClip,
   formatDuration,
+  formatFrameTimecode,
   moveTimelineClip,
   removeTimelineTrack,
   removeTimelineTransition,
@@ -54,7 +56,10 @@ interface ClipDrag {
   sourceDurationFrames: number;
 }
 
-const TRACK_HEIGHT = 70;
+// Xiaoyunque strip timeline track heights (verified against xiaoyunque
+// web-frontend values): video 80px, audio/text 20px. Do not collapse these
+// back to one uniform height — that was the old 70px-for-everything bug.
+const TRACK_HEIGHTS: Record<TimelineTrackKind, number> = { video: 80, audio: 20, text: 20 };
 const RULER_HEIGHT = 30;
 const PIXELS_PER_SECOND = 88;
 
@@ -140,11 +145,19 @@ export function MultitrackEditor({
   const [error, setError] = useState("");
   const [draftComposition, setDraftComposition] = useState<TimelineComposition | null>(null);
   const timelineRef = useRef<HTMLDivElement>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const audioRef = useRef<HTMLAudioElement>(null);
   const dragRef = useRef<ClipDrag | null>(null);
   const draftCompositionRef = useRef<TimelineComposition | null>(null);
   const cancelExportRef = useRef<string | null>(null);
+  const labelsRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const videoRefs = useRef(new Map<string, HTMLVideoElement>());
+  const audioRefs = useRef(new Map<string, HTMLAudioElement>());
+  const rejectAtRef = useRef(0);
+  const inspectorDraftRef = useRef<TimelineComposition | null>(null);
+  const [snapGuideFrame, setSnapGuideFrame] = useState<number | null>(null);
+  const [rejectClipId, setRejectClipId] = useState<string | null>(null);
+  const [trimBubble, setTrimBubble] = useState<{ frame: number; top: number } | null>(null);
+  const [draftName, setDraftName] = useState("");
 
   const displayComposition = draftComposition || composition;
   const assetById = useMemo(() => new Map(assets.map((entry) => [entry.attachment.id, entry])), [assets]);
@@ -155,16 +168,40 @@ export function MultitrackEditor({
   const selected = displayComposition && selectedClipId
     ? displayComposition.tracks.flatMap((track) => track.clips.map((clip) => ({ track, clip }))).find((entry) => entry.clip.id === selectedClipId)
     : undefined;
-  const activeVideo = displayComposition?.tracks
+  // Preview is multi-element: every clip under the playhead plays at once
+  // (video tracks layered, audio tracks mixed, text overlaid). The old code
+  // only ever played the first video clip and paused audio whenever a video
+  // was showing — preview and export disagreed about what the timeline is.
+  const activeVideoClips = displayComposition?.tracks
     .filter((track) => track.kind === "video" && !track.hidden && !track.muted)
     .flatMap((track) => track.clips.map((clip) => ({ clip, track })))
-    .find(({ clip }) => playheadFrame >= clip.startFrame && playheadFrame < clip.startFrame + clip.durationFrames && clip.attachmentId);
-  const activeAudio = displayComposition?.tracks
+    .filter(({ clip }) => playheadFrame >= clip.startFrame && playheadFrame < clip.startFrame + clip.durationFrames && clip.attachmentId) ?? [];
+  const activeAudioClips = displayComposition?.tracks
     .filter((track) => track.kind === "audio" && !track.hidden && !track.muted)
     .flatMap((track) => track.clips.map((clip) => ({ clip, track })))
-    .find(({ clip }) => playheadFrame >= clip.startFrame && playheadFrame < clip.startFrame + clip.durationFrames && clip.attachmentId);
-  const previewEntry = activeVideo?.clip.attachmentId ? assetById.get(activeVideo.clip.attachmentId) : undefined;
-  const audioEntry = activeAudio?.clip.attachmentId ? assetById.get(activeAudio.clip.attachmentId) : undefined;
+    .filter(({ clip }) => playheadFrame >= clip.startFrame && playheadFrame < clip.startFrame + clip.durationFrames && clip.attachmentId) ?? [];
+  const activeTextClips = displayComposition?.tracks
+    .filter((track) => track.kind === "text" && !track.hidden)
+    .flatMap((track) => track.clips.map((clip) => ({ clip, track })))
+    .filter(({ clip }) => playheadFrame >= clip.startFrame && playheadFrame < clip.startFrame + clip.durationFrames && clip.text?.trim()) ?? [];
+  const audioEntry = activeAudioClips.length && activeAudioClips[0].clip.attachmentId ? assetById.get(activeAudioClips[0].clip.attachmentId) : undefined;
+  const videoIdsKey = activeVideoClips.map((entry) => entry.clip.id).join(",");
+  const audioIdsKey = activeAudioClips.map((entry) => entry.clip.id).join(",");
+
+  // Dissolve cross-fade in preview: inside the overlap window the outgoing
+  // clip fades 1 -> 0 while the incoming clip fades 0 -> 1.
+  const dissolveOpacity = (clip: TimelineClip): number => {
+    const transition = (displayComposition?.transitions || []).find((item) => item.fromClipId === clip.id || item.toClipId === clip.id);
+    if (!transition || !displayComposition) return 1;
+    const from = findTimelineClip(displayComposition, transition.fromClipId)?.clip;
+    const to = findTimelineClip(displayComposition, transition.toClipId)?.clip;
+    if (!from || !to) return 1;
+    const overlapStart = to.startFrame;
+    const overlapEnd = from.startFrame + from.durationFrames;
+    if (playheadFrame < overlapStart || playheadFrame >= overlapEnd) return 1;
+    const progress = (playheadFrame - overlapStart) / Math.max(1, transition.durationFrames);
+    return transition.fromClipId === clip.id ? 1 - progress : progress;
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -245,31 +282,43 @@ export function MultitrackEditor({
     }
   }, [displayComposition, selectedClipId]);
 
+  // Inspector rename edits a local draft and commits once on blur/Enter —
+  // the old code committed a full snapshot on every keystroke.
   useEffect(() => {
-    const video = videoRef.current;
-    if (!video) return;
-    if (!previewEntry || !activeVideo) {
-      video.pause();
-      setPlaying(false);
-      return;
-    }
-    if (playing) void video.play().catch(() => setPlaying(false));
-    else video.pause();
-  }, [previewEntry?.attachment.id, activeVideo?.clip.id, playing]);
+    if (!selected) { setDraftName(""); return; }
+    setDraftName(selected.clip.text ?? (selected.clip.attachmentId ? assetById.get(selected.clip.attachmentId)?.attachment.originalName || "" : ""));
+  }, [selectedClipId]);
+
+  // Keep every active preview element in sync with the playhead: seek on
+  // scrub, play/pause together, re-seek a drifted element (>0.5s). The
+  // master video drives the playhead via onTimeUpdate while playing; audio
+  // does so only when no video is active (see its onTimeUpdate below).
+  // Audio is never paused just because a video is showing.
+  useEffect(() => {
+    const syncMedia = (clip: TimelineClip, element: HTMLVideoElement | HTMLAudioElement, muted: boolean): void => {
+      const target = (clip.inFrame + Math.max(0, playheadFrame - clip.startFrame) * (clip.speed || 1)) / fps;
+      element.volume = clip.volume ?? 1;
+      element.muted = muted;
+      if (playing) {
+        if (element.ended || Math.abs(element.currentTime - target) > 0.5) element.currentTime = target;
+        if (element.paused) void element.play().catch(() => undefined);
+      } else {
+        if (Math.abs(element.currentTime - target) > 0.12) element.currentTime = target;
+        element.pause();
+      }
+    };
+    activeVideoClips.forEach(({ clip }, index) => {
+      const element = videoRefs.current.get(clip.id);
+      if (element) syncMedia(clip, element, index !== activeVideoClips.length - 1);
+    });
+    activeAudioClips.forEach(({ clip }) => {
+      const element = audioRefs.current.get(clip.id);
+      if (element) syncMedia(clip, element, false);
+    });
+  }, [playing, playheadFrame, videoIdsKey, audioIdsKey, fps]);
 
   useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    if (!audioEntry || !activeAudio || previewEntry) {
-      audio.pause();
-      return;
-    }
-    if (playing) void audio.play().catch(() => setPlaying(false));
-    else audio.pause();
-  }, [audioEntry?.attachment.id, activeAudio?.clip.id, previewEntry, playing]);
-
-  useEffect(() => {
-    if (!playing || previewEntry || audioEntry) return undefined;
+    if (!playing || activeVideoClips.length || activeAudioClips.length) return undefined;
     const timer = window.setInterval(() => {
       const state = useTimelineStore.getState();
       const total = state.composition ? timelineDurationFrames(state.composition) : 0;
@@ -277,7 +326,7 @@ export function MultitrackEditor({
       else state.setPlayheadFrame(state.playheadFrame + 1);
     }, Math.max(16, 1000 / fps));
     return () => window.clearInterval(timer);
-  }, [playing, previewEntry, audioEntry, fps]);
+  }, [playing, activeVideoClips.length, activeAudioClips.length, fps]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -316,6 +365,94 @@ export function MultitrackEditor({
     useTimelineStore.getState().commit(next);
     setDraftComposition(null);
   }, []);
+
+  // Track-label column and track rows are separate grid areas, so their
+  // vertical scroll is synced in JS (the old code left labels un-synced and
+  // they drifted apart as soon as the tracks overflowed).
+  const syncLabelsScroll = useCallback((): void => {
+    if (timelineRef.current && labelsRef.current) labelsRef.current.scrollTop = timelineRef.current.scrollTop;
+  }, []);
+
+  useEffect(() => { syncLabelsScroll(); }, [displayComposition?.tracks.length, syncLabelsScroll]);
+
+  // Playhead: 2px Xiaoyunque brand line + 10x10 diamond handle, draggable.
+  const seekFromClientX = useCallback((clientX: number): void => {
+    const scroll = timelineRef.current;
+    if (!scroll) return;
+    const bounds = scroll.getBoundingClientRect();
+    const localX = clientX - bounds.left + scroll.scrollLeft;
+    useTimelineStore.getState().setPlayheadFrame(Math.round(localX / pixelsPerFrame));
+  }, [pixelsPerFrame]);
+
+  const beginPlayheadDrag = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    seekFromClientX(event.clientX);
+    const onMove = (moveEvent: PointerEvent): void => seekFromClientX(moveEvent.clientX);
+    const onUp = (): void => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  // Inspector draft: sliders / number inputs / rename only change the local
+  // draft while being adjusted and commit once on pointer-up / blur. The old
+  // code committed a full composition snapshot on every input event, so one
+  // volume drag flooded the 100-step undo stack with dozens of entries.
+  const applyInspectorDraft = useCallback((patch: Partial<TimelineClip>): void => {
+    if (!composition || !selectedClipId) return;
+    const base = inspectorDraftRef.current || composition;
+    const next = updateTimelineClip(base, selectedClipId, patch);
+    inspectorDraftRef.current = next;
+    setDraftComposition(next);
+  }, [composition, selectedClipId]);
+
+  const commitInspectorDraft = useCallback((): void => {
+    const draft = inspectorDraftRef.current;
+    inspectorDraftRef.current = null;
+    if (draft) {
+      useTimelineStore.getState().commit(draft);
+      setDraftComposition(null);
+    }
+  }, []);
+
+  // Filmstrip: the cached sprite is a 5x4 tile grid (each tile 96x160, 20
+  // frames spread over the whole source). Show the tiles for this clip's
+  // source range [inFrame, inFrame+durationFrames), cropped — never repeat-x
+  // the whole grid across the clip (that was the old squashed-stripes bug).
+  const filmstripStyle = useCallback((entry: AssetEntry | undefined, clip: TimelineClip): CSSProperties | null => {
+    const info = entry?.info;
+    if (!info?.filmstripDataUrl || !info.durationFrames) return null;
+    const columns = 5;
+    const rows = 4;
+    const total = columns * rows;
+    const tileHeight = TRACK_HEIGHTS.video - 16;
+    const tileWidth = Math.max(1, (info.durationFrames / total) * pixelsPerFrame);
+    const startTileFloat = (clip.inFrame / info.durationFrames) * total;
+    const startTile = Math.min(total - 1, Math.floor(startTileFloat));
+    const fraction = startTileFloat - startTile;
+    const column = startTile % columns;
+    const row = Math.floor(startTile / columns);
+    return {
+      backgroundImage: `url("${info.filmstripDataUrl}")`,
+      backgroundRepeat: "no-repeat",
+      backgroundSize: `${tileWidth * columns}px ${tileHeight * rows}px`,
+      backgroundPosition: `${-(column * tileWidth + fraction * tileWidth)}px ${-(row * tileHeight)}px`
+    };
+  }, [pixelsPerFrame]);
+
+  const trackTopOffset = useCallback((trackId: string): number => {
+    if (!displayComposition) return 0;
+    let offset = 0;
+    for (const track of displayComposition.tracks) {
+      if (track.id === trackId) return offset;
+      offset += TRACK_HEIGHTS[track.kind];
+    }
+    return offset;
+  }, [displayComposition]);
 
   const addMedia = async (): Promise<void> => {
     if (!composition) return;
@@ -441,9 +578,13 @@ export function MultitrackEditor({
       const active = dragRef.current;
       if (!active) return;
       const deltaFrames = Math.round((moveEvent.clientX - active.startClientX) / pixelsPerFrame);
+      const baseTrack = active.baseComposition.tracks.find((track) => track.clips.some((item) => item.id === active.clipId));
+      const bubbleTop = RULER_HEIGHT + (baseTrack ? trackTopOffset(baseTrack.id) : 0) - 2;
       if (active.edge) {
         const next = trimTimelineClip(active.baseComposition, active.clipId, active.edge,
           active.initialStartFrame + deltaFrames, active.sourceDurationFrames);
+        const trimmed = findTimelineClip(next, active.clipId)?.clip;
+        if (trimmed) setTrimBubble({ frame: active.edge === "start" ? trimmed.startFrame : trimmed.startFrame + trimmed.durationFrames, top: bubbleTop });
         draftCompositionRef.current = next;
         setDraftComposition(next);
         return;
@@ -456,6 +597,20 @@ export function MultitrackEditor({
       if (!targetTrackId) return;
       const result = moveTimelineClip(current, active.clipId, targetTrackId, original.startFrame + deltaFrames,
         useTimelineStore.getState().playheadFrame, pixelsPerFrame, useTimelineStore.getState().snapping);
+      // moveTimelineClip returns the input composition unchanged when the
+      // move is rejected (overlap / locked track). The old code failed
+      // silently — the clip just didn't move. Now the clip shakes red.
+      if (result.composition === current) {
+        const now = Date.now();
+        if (now - rejectAtRef.current > 300) {
+          rejectAtRef.current = now;
+          setRejectClipId(active.clipId);
+          window.setTimeout(() => setRejectClipId((value) => value === active.clipId ? null : value), 350);
+        }
+      } else {
+        setSnapGuideFrame(result.snappedFrame ?? null);
+      }
+      setTrimBubble({ frame: result.snappedFrame ?? original.startFrame + deltaFrames, top: bubbleTop });
       draftCompositionRef.current = result.composition;
       setDraftComposition(result.composition);
     };
@@ -464,6 +619,8 @@ export function MultitrackEditor({
       window.removeEventListener("pointerup", onUp);
       const active = dragRef.current;
       dragRef.current = null;
+      setSnapGuideFrame(null);
+      setTrimBubble(null);
       if (active) {
         const finalDraft = draftCompositionRef.current;
         if (finalDraft) useTimelineStore.getState().commit(finalDraft);
@@ -570,12 +727,11 @@ export function MultitrackEditor({
     const width = Math.max(18, clip.durationFrames * pixelsPerFrame);
     const entry = clip.attachmentId ? assetById.get(clip.attachmentId) : undefined;
     const transitionLocked = (displayComposition?.transitions || []).some((item) => item.fromClipId === clip.id || item.toClipId === clip.id);
-    const clipClass = `timeline-clip timeline-clip-${track.kind} ${selectedClipId === clip.id ? "is-selected" : ""} ${track.locked ? "is-locked" : ""}`;
-    const style = track.kind === "video" && entry?.info.filmstripDataUrl
-      ? { left, width, backgroundImage: `linear-gradient(0deg, rgba(0,0,0,.62), transparent 58%), url("${entry.info.filmstripDataUrl}")` }
-      : { left, width };
+    const clipClass = `timeline-clip timeline-clip-${track.kind} ${selectedClipId === clip.id ? "is-selected" : ""} ${track.locked ? "is-locked" : ""} ${rejectClipId === clip.id ? "is-rejected" : ""}`;
+    const stripStyle = track.kind === "video" ? filmstripStyle(entry, clip) : null;
     return (
-      <div key={clip.id} className={clipClass} style={style} onPointerDown={(event) => beginClipDrag(event, clip)} title={entry?.attachment.originalName || clip.text}>
+      <div key={clip.id} className={clipClass} style={{ left, width }} onPointerDown={(event) => beginClipDrag(event, clip)} title={entry?.attachment.originalName || clip.text}>
+        {stripStyle ? <span className="timeline-clip-filmstrip" style={stripStyle} aria-hidden="true" /> : null}
         <span className="timeline-clip-label">{track.kind === "text" ? clip.text : entry?.attachment.originalName || t("workflow.timelineMissingMedia")}</span>
         {track.kind === "audio" ? renderWaveform(entry || { attachment: {} as Attachment, info: {} as TimelineMediaInfo }, clip) : null}
         {track.kind !== "text" ? <><button className="timeline-clip-trim timeline-clip-trim-start" aria-label={t("workflow.timelineTrimStart")} disabled={transitionLocked} onPointerDown={(event) => beginClipDrag(event, clip, "start")} /><button className="timeline-clip-trim timeline-clip-trim-end" aria-label={t("workflow.timelineTrimEnd")} disabled={transitionLocked} onPointerDown={(event) => beginClipDrag(event, clip, "end")} /></> : null}
@@ -612,19 +768,38 @@ export function MultitrackEditor({
       <div className="multitrack-editor-workspace">
         <section className="timeline-preview-panel">
           <div className="timeline-preview-stage">
-            {previewEntry ? <video key={activeVideo?.clip.id} ref={videoRef} src={previewEntry.attachment.fileUrl} playsInline onLoadedMetadata={(event) => {
-              const clip = activeVideo?.clip;
-              if (clip) event.currentTarget.currentTime = (clip.inFrame + Math.max(0, playheadFrame - clip.startFrame) * (clip.speed || 1)) / fps;
-            }} onTimeUpdate={(event) => {
-              const clip = activeVideo?.clip;
-              if (clip && !event.currentTarget.paused) useTimelineStore.getState().setPlayheadFrame(clip.startFrame + Math.round((event.currentTarget.currentTime - clip.inFrame / fps) / (clip.speed || 1) * fps));
-            }} onEnded={() => setPlaying(false)} />
+            {activeVideoClips.length ? activeVideoClips.map(({ clip }, index) => {
+              const entry = clip.attachmentId ? assetById.get(clip.attachmentId) : undefined;
+              if (!entry) return null;
+              const isMaster = index === activeVideoClips.length - 1;
+              return (
+                <video key={clip.id} ref={(element) => { if (element) videoRefs.current.set(clip.id, element); else videoRefs.current.delete(clip.id); }}
+                  src={entry.attachment.fileUrl} playsInline muted={!isMaster} style={{ opacity: dissolveOpacity(clip) }}
+                  onLoadedMetadata={(event) => { event.currentTarget.currentTime = (clip.inFrame + Math.max(0, playheadFrame - clip.startFrame) * (clip.speed || 1)) / fps; }}
+                  onTimeUpdate={isMaster ? (event) => {
+                    if (!event.currentTarget.paused) useTimelineStore.getState().setPlayheadFrame(clip.startFrame + Math.round((event.currentTarget.currentTime - clip.inFrame / fps) / (clip.speed || 1) * fps));
+                  } : undefined}
+                  onEnded={isMaster ? () => setPlaying(false) : undefined} />
+              );
+            })
               : audioEntry ? <div className="timeline-audio-preview"><span>♫</span><strong>{audioEntry.attachment.originalName}</strong></div>
                 : <div className="timeline-preview-empty">{loading ? t("workflow.timelineLoadingMedia") : t("workflow.timelinePreviewEmpty")}</div>}
-            {audioEntry ? <audio key={activeAudio?.clip.id} ref={audioRef} src={audioEntry.attachment.fileUrl} onTimeUpdate={(event) => {
-              const clip = activeAudio?.clip;
-              if (clip && !previewEntry && !event.currentTarget.paused) useTimelineStore.getState().setPlayheadFrame(clip.startFrame + Math.round((event.currentTarget.currentTime - clip.inFrame / fps) / (clip.speed || 1) * fps));
-            }} onEnded={() => setPlaying(false)} /> : null}
+            {activeAudioClips.map(({ clip }, index) => {
+              const entry = clip.attachmentId ? assetById.get(clip.attachmentId) : undefined;
+              if (!entry) return null;
+              return (
+                <audio key={clip.id} ref={(element) => { if (element) audioRefs.current.set(clip.id, element); else audioRefs.current.delete(clip.id); }}
+                  src={entry.attachment.fileUrl}
+                  onTimeUpdate={index === 0 ? (event) => {
+                    if (!activeVideoClips.length && !event.currentTarget.paused) useTimelineStore.getState().setPlayheadFrame(clip.startFrame + Math.round((event.currentTarget.currentTime - clip.inFrame / fps) / (clip.speed || 1) * fps));
+                  } : undefined}
+                  onEnded={() => setPlaying(false)} />
+              );
+            })}
+            {activeTextClips.map(({ clip }) => (
+              <div key={clip.id} className={`timeline-preview-text is-${clip.style?.position || "bottom"}`}
+                style={{ fontSize: Math.max(12, Math.round((clip.style?.fontSize || 48) * 0.5)), color: clip.style?.color || "white" }}>{clip.text}</div>
+            ))}
           </div>
           <div className="timeline-preview-controls">
             <button type="button" aria-label={t(playing ? "workflow.timelinePause" : "workflow.timelinePlay")} onClick={() => setPlaying((value) => !value)}>{playing ? "Ⅱ" : "▶"}</button>
@@ -654,11 +829,14 @@ export function MultitrackEditor({
         <aside className="timeline-inspector">
           <div className="timeline-panel-heading"><strong>{t("workflow.timelineInspector")}</strong></div>
           {selected ? <div className="timeline-inspector-fields">
-            <label>{t("workflow.timelineClipName")}<input value={selected.clip.text ?? (selected.clip.attachmentId ? assetById.get(selected.clip.attachmentId)?.attachment.originalName || "" : "")} onChange={(event) => updateSelectedClip(selected.track.kind === "text" ? { text: event.currentTarget.value } : {})} disabled={selected.track.kind !== "text"} /></label>
+            <label>{t("workflow.timelineClipName")}<input value={draftName} onChange={(event) => setDraftName(event.currentTarget.value)} onBlur={() => {
+              const base = composition || displayComposition;
+              if (base && selected.track.kind === "text" && draftName !== (selected.clip.text ?? "")) updateComposition(updateTimelineClip(base, selected.clip.id, { text: draftName }));
+            }} onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} disabled={selected.track.kind !== "text"} /></label>
             <label>{t("workflow.timelineSpeed")}<select value={selected.clip.speed || 1} onChange={(event) => updateSelectedClip({ speed: Number(event.currentTarget.value) as 0.5 | 1 | 2 })}><option value={0.5}>0.5×</option><option value={1}>1×</option><option value={2}>2×</option></select></label>
-            <label>{t("workflow.timelineVolume")}<input type="range" min="0" max="1" step="0.01" value={selected.clip.volume ?? 1} onChange={(event) => updateSelectedClip({ volume: Number(event.currentTarget.value) })} /></label>
-            <label>{t("workflow.timelineFadeIn")}<input type="number" min="0" max={selected.clip.durationFrames} value={selected.clip.fadeInFrames || 0} onChange={(event) => updateSelectedClip({ fadeInFrames: Number(event.currentTarget.value) })} /></label>
-            <label>{t("workflow.timelineFadeOut")}<input type="number" min="0" max={selected.clip.durationFrames} value={selected.clip.fadeOutFrames || 0} onChange={(event) => updateSelectedClip({ fadeOutFrames: Number(event.currentTarget.value) })} /></label>
+            <label>{t("workflow.timelineVolume")}<input type="range" min="0" max="1" step="0.01" value={selected.clip.volume ?? 1} onChange={(event) => applyInspectorDraft({ volume: Number(event.currentTarget.value) })} onPointerUp={commitInspectorDraft} onBlur={commitInspectorDraft} /></label>
+            <label>{t("workflow.timelineFadeIn")}<input type="number" min="0" max={selected.clip.durationFrames} value={selected.clip.fadeInFrames || 0} onChange={(event) => applyInspectorDraft({ fadeInFrames: Number(event.currentTarget.value) })} onBlur={commitInspectorDraft} onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} /></label>
+            <label>{t("workflow.timelineFadeOut")}<input type="number" min="0" max={selected.clip.durationFrames} value={selected.clip.fadeOutFrames || 0} onChange={(event) => applyInspectorDraft({ fadeOutFrames: Number(event.currentTarget.value) })} onBlur={commitInspectorDraft} onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} /></label>
             <p>{secondsLabel(selected.clip.startFrame, fps)} · {formatDuration(selected.clip.durationFrames, fps)}</p>
           </div> : <p className="timeline-empty-hint">{t("workflow.timelineSelectClip")}</p>}
           {(node.data.timelineStatus === "error" && node.data.timelineError) || error ? <p className="timeline-error" role="alert">{error || node.data.timelineError}</p> : null}
@@ -673,28 +851,37 @@ export function MultitrackEditor({
           <button type="button" onClick={() => addTrack("audio")}>＋ A</button>
           <button type="button" onClick={() => addTrack("text")}>＋ T</button>
         </div>
-        <div className="timeline-scroll" ref={timelineRef}>
-          <div className="timeline-ruler" style={{ width: timelineWidth, height: RULER_HEIGHT }} onClick={(event) => {
-            const bounds = event.currentTarget.getBoundingClientRect();
-            const localX = event.clientX - bounds.left + (timelineRef.current?.scrollLeft || 0);
-            useTimelineStore.getState().setPlayheadFrame(Math.round(localX / pixelsPerFrame));
-          }}>
-            {Array.from({ length: Math.ceil(timelineWidth / (zoom * PIXELS_PER_SECOND)) + 1 }, (_, second) => <span key={second} style={{ left: second * zoom * PIXELS_PER_SECOND }}>{second % 5 === 0 ? `${Math.floor(second / 60).toString().padStart(2, "0")}:${(second % 60).toString().padStart(2, "0")}` : "·"}</span>)}
-          </div>
-          <div className="timeline-track-rows" style={{ width: timelineWidth }}>
-            {loading ? <div className="timeline-loading">{t("workflow.timelineLoadingMedia")}</div> : null}
-            {displayComposition?.tracks.map((track) => (
-              <div className={`timeline-track-row ${track.hidden ? "is-hidden" : ""} ${track.muted ? "is-muted" : ""}`} data-timeline-track-id={track.id} key={track.id} style={{ height: TRACK_HEIGHT }}>
-                <div className="timeline-track-grid" style={{ backgroundSize: `${zoom * PIXELS_PER_SECOND}px 100%` }} />
-                {track.clips.map((clip) => renderClip(track, clip))}
-                {displayComposition.markers?.filter((marker) => marker.frame >= 0).map((marker) => <span className="timeline-marker" key={marker.id} style={{ left: marker.frame * pixelsPerFrame }} title={marker.label} />)}
-              </div>
-            ))}
-            <div className="timeline-playhead" style={{ left: playheadFrame * pixelsPerFrame }}><span /><i /></div>
+        <div className="timeline-scroll" ref={timelineRef} onScroll={syncLabelsScroll}>
+          <div className="timeline-content" ref={contentRef} style={{ width: timelineWidth }}>
+            <div className="timeline-ruler" style={{ height: RULER_HEIGHT }} onClick={(event) => {
+              const bounds = event.currentTarget.getBoundingClientRect();
+              const localX = event.clientX - bounds.left + (timelineRef.current?.scrollLeft || 0);
+              useTimelineStore.getState().setPlayheadFrame(Math.round(localX / pixelsPerFrame));
+            }}>
+              {Array.from({ length: Math.ceil(timelineWidth / (zoom * PIXELS_PER_SECOND)) + 1 }, (_, second) => <span key={second} style={{ left: second * zoom * PIXELS_PER_SECOND }}>{second % 5 === 0 ? `${Math.floor(second / 60).toString().padStart(2, "0")}:${(second % 60).toString().padStart(2, "0")}` : "·"}</span>)}
+            </div>
+            <div className="timeline-track-rows">
+              {loading ? <div className="timeline-loading">{t("workflow.timelineLoadingMedia")}</div> : null}
+              {displayComposition?.tracks.map((track) => (
+                <div className={`timeline-track-row ${track.hidden ? "is-hidden" : ""} ${track.muted ? "is-muted" : ""}`} data-timeline-track-id={track.id} key={track.id} style={{ height: TRACK_HEIGHTS[track.kind] }}>
+                  <div className="timeline-track-grid" style={{ backgroundSize: `${zoom * PIXELS_PER_SECOND}px 100%` }} />
+                  {track.clips.map((clip) => renderClip(track, clip))}
+                </div>
+              ))}
+            </div>
+            <div className="timeline-markers-overlay" style={{ top: RULER_HEIGHT }}>
+              {displayComposition?.markers?.filter((marker) => marker.frame >= 0).map((marker) => <span className="timeline-marker" key={marker.id} style={{ left: marker.frame * pixelsPerFrame }} title={marker.label} />)}
+            </div>
+            {snapGuideFrame !== null ? <div className="timeline-snap-guide" style={{ left: snapGuideFrame * pixelsPerFrame }} aria-hidden="true" /> : null}
+            {trimBubble ? <div className="timeline-trim-bubble" style={{ left: trimBubble.frame * pixelsPerFrame, top: trimBubble.top }}>{formatFrameTimecode(trimBubble.frame, fps)}</div> : null}
+            <div className="timeline-playhead" style={{ left: playheadFrame * pixelsPerFrame }} onPointerDown={beginPlayheadDrag} role="slider" aria-label={t("workflow.timelinePlayhead")} aria-valuenow={playheadFrame} aria-valuemin={0} aria-valuemax={durationFrames}>
+              <span className="timeline-playhead-diamond" aria-hidden="true" />
+              <span className="timeline-playhead-badge">{formatFrameTimecode(playheadFrame, fps)}</span>
+            </div>
           </div>
         </div>
-        <div className="timeline-track-labels" style={{ paddingTop: RULER_HEIGHT }}>
-          {displayComposition?.tracks.map((track) => <div className="timeline-track-label" key={track.id} style={{ height: TRACK_HEIGHT }}>
+        <div className="timeline-track-labels" ref={labelsRef} style={{ paddingTop: RULER_HEIGHT }}>
+          {displayComposition?.tracks.map((track) => <div className="timeline-track-label" key={track.id} style={{ height: TRACK_HEIGHTS[track.kind] }}>
             <strong>{track.name}</strong>
             <button type="button" title={t("workflow.timelineLockTrack")} aria-pressed={Boolean(track.locked)} onClick={() => toggleTrack(track.id, "locked")}>{track.locked ? "🔒" : "▣"}</button>
             {track.kind !== "text" ? <button type="button" title={track.kind === "audio" ? t("workflow.timelineMuteTrack") : t("workflow.timelineHideTrack")} aria-pressed={Boolean(track.kind === "audio" ? track.muted : track.hidden)} onClick={() => toggleTrack(track.id, track.kind === "audio" ? "muted" : "hidden")}>{track.kind === "audio" ? (track.muted ? "◌" : "♫") : (track.hidden ? "◉" : "◉")}</button> : null}
