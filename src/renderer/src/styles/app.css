@@ -7046,6 +7046,185 @@ button.achievement-card.is-unlocked:focus-visible {
   outline-offset: 1px;
 }
 
+.canvas-group-toolbox-overlay {
+  position: fixed;
+  z-index: 1200;
+  inset: 0;
+  background: rgb(18 22 30 / 32%);
+  backdrop-filter: blur(3px);
+}
+
+.canvas-group-toolbox-dialog {
+  position: fixed;
+  z-index: 1201;
+  top: 50%;
+  left: 50%;
+  display: flex;
+  width: min(720px, calc(100vw - 36px));
+  max-height: min(720px, calc(100vh - 36px));
+  flex-direction: column;
+  gap: 16px;
+  overflow: hidden;
+  padding: 20px;
+  transform: translate(-50%, -50%);
+  border: 1px solid var(--color-border-divider);
+  border-radius: 20px;
+  outline: none;
+  background: var(--color-background-raised);
+  box-shadow: 0 24px 72px rgb(20 25 35 / 22%), 0 4px 14px rgb(20 25 35 / 8%);
+  color: var(--color-text);
+}
+
+.canvas-group-toolbox-header,
+.canvas-group-toolbox-card,
+.canvas-group-toolbox-card-main,
+.canvas-group-toolbox-card-actions {
+  display: flex;
+  align-items: center;
+}
+
+.canvas-group-toolbox-header {
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.canvas-group-toolbox-header [data-radix-dialog-title] {
+  display: block;
+  margin: 0;
+  font-size: 18px;
+  font-weight: 650;
+}
+
+.canvas-group-toolbox-header [data-radix-dialog-description] {
+  display: block;
+  margin-top: 4px;
+  color: var(--color-text-subtle);
+  font-size: 12px;
+}
+
+.canvas-group-toolbox-save {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--color-border-divider);
+  border-radius: 14px;
+  background: var(--color-background-sunken);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.canvas-group-toolbox-save > div,
+.canvas-group-toolbox-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.canvas-group-toolbox-save input,
+.canvas-group-toolbox-rename,
+.canvas-group-toolbox-search input {
+  min-width: 0;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: 1px solid var(--color-border-divider);
+  border-radius: 10px;
+  outline: none;
+  background: var(--color-background-raised);
+  color: var(--color-text);
+  font: inherit;
+}
+
+.canvas-group-toolbox-save input { flex: 1 1 auto; }
+
+.canvas-group-toolbox-save button,
+.canvas-group-toolbox-card-actions button {
+  display: inline-flex;
+  min-height: 34px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 10px;
+  border: 1px solid var(--color-border-divider);
+  border-radius: 9px;
+  background: var(--color-background-raised);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.canvas-group-toolbox-save button:disabled,
+.canvas-group-toolbox-card-actions button:disabled { opacity: 0.55; cursor: default; }
+
+.canvas-group-toolbox-card-actions button.is-primary {
+  border-color: var(--color-primary);
+  background: var(--color-primary);
+  color: white;
+}
+
+.canvas-group-toolbox-search {
+  min-height: 38px;
+  padding: 0 11px;
+  border: 1px solid var(--color-border-divider);
+  border-radius: 11px;
+  color: var(--color-text-subtle);
+}
+
+.canvas-group-toolbox-search input {
+  width: 100%;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 13px;
+}
+
+.canvas-group-toolbox-save input:focus-visible,
+.canvas-group-toolbox-rename:focus-visible,
+.canvas-group-toolbox-search:focus-within {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-primary) 16%, transparent);
+}
+
+.canvas-group-toolbox-list {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.canvas-group-toolbox-card {
+  min-height: 64px;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border-divider);
+  border-radius: 13px;
+  background: var(--color-background-canvas);
+}
+
+.canvas-group-toolbox-card-main { min-width: 0; gap: 10px; }
+.canvas-group-toolbox-card-copy { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
+.canvas-group-toolbox-card-copy strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.canvas-group-toolbox-card-copy span { color: var(--color-text-subtle); font-size: 11px; }
+.canvas-group-toolbox-card-actions { flex: 0 0 auto; gap: 5px; }
+.canvas-group-toolbox-card-actions button:not(.is-primary) { width: 34px; padding: 0; }
+.canvas-group-toolbox-rename { width: min(280px, 40vw); }
+.canvas-group-toolbox-empty,
+.canvas-group-toolbox-error { padding: 12px 4px; color: var(--color-text-subtle); font-size: 13px; }
+.canvas-group-toolbox-error { margin: 0; color: var(--color-danger, #c0392b); }
+
+@media (max-width: 640px) {
+  .canvas-group-toolbox-dialog { padding: 14px; }
+  .canvas-group-toolbox-card { align-items: flex-start; flex-direction: column; }
+  .canvas-group-toolbox-card-actions { width: 100%; justify-content: flex-end; }
+}
+
 .canvas-section-draw-overlay {
   position: absolute;
   inset: var(--canvas-fixed-header-height) 0 0;

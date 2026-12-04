@@ -1477,6 +1477,29 @@ export interface CanvasGroupAppearance {
   clipContent?: boolean;
 }
 
+export interface CanvasGroupToolboxSummary {
+  id: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+  nodeCount: number;
+  groupCount: number;
+}
+
+export interface CanvasGroupToolboxTemplate extends CanvasGroupToolboxSummary {
+  nodes: ScatterNode[];
+  edges: ScatterEdge[];
+  groups: CanvasGroup[];
+}
+
+export interface SaveCanvasGroupToolboxTemplateInput {
+  projectPath: string;
+  name: string;
+  nodes: ScatterNode[];
+  edges: ScatterEdge[];
+  groups: CanvasGroup[];
+}
+
 export interface ScatterDocument {
   version: 1;
   projectName: string;

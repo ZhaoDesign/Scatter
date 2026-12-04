@@ -122,10 +122,12 @@ import { TooltipAnchor } from "./components/ui/tooltip";
 import { Toast, ToastViewport } from "./components/ui/toast";
 import { CanvasGroupLayoutControls } from "./components/CanvasGroupLayoutControls";
 import { CanvasGroupInspector } from "./components/CanvasGroupInspector";
+import { CanvasGroupToolboxDialog } from "./components/CanvasGroupToolboxDialog";
 import { useScatterStore } from "./store/scatterStore";
 import { createWorkflowNode, isPixverseGenerationKind } from "./domain/seedanceWorkflow";
 import { suggestBatchPositions, suggestNodePosition } from "./domain/nodePlacement";
 import { planCanvasGroupRun } from "./domain/canvasGroupRun";
+import { instantiateCanvasGroupTemplate } from "./domain/canvasGroupToolbox";
 import { hasContinuousVideoSegmentCoverage, normalizeReplicationScopes, parseReplicationSections, replicationSectionSpecs, replicationScopeSectionSpecs, type ReplicationScopeKind } from "./domain/replicationSections";
 import { geminiPhotoReversePrompt, parseGeminiPhotoAnalysis } from "./domain/geminiPhotoAnalysis";
 import {
@@ -1234,6 +1236,8 @@ function App(): ReactElement {
   const [canvasTool, setCanvasTool] = useState<CanvasTool>("select");
   const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
   const [groupExecutionStates, setGroupExecutionStates] = useState<Record<string, CanvasGroupExecutionState>>({});
+  const [groupToolboxOpen, setGroupToolboxOpen] = useState(false);
+  const [groupToolboxTargetId, setGroupToolboxTargetId] = useState<string | null>(null);
   const groupCancelRequestedRef = useRef(new Set<string>());
   const groupActiveNodeIds = useMemo(() => new Set(Object.values(groupExecutionStates)
     .filter((state) => state.status === "running")
@@ -7030,6 +7034,60 @@ function App(): ReactElement {
     commitCanvasChange({ groups: groups.map((group) => group.id === groupId ? { ...group, collapsed: !group.collapsed } : group) });
   }, [commitCanvasChange, groups]);
 
+  const saveSelectedGroupToToolbox = useCallback(async (name: string): Promise<void> => {
+    const current = useScatterStore.getState();
+    const groupId = groupToolboxTargetId;
+    const rootGroup = current.groups.find((group) => group.id === groupId);
+    if (!current.project || !rootGroup) throw new Error(t("canvas.toolboxSaveFailed"));
+    const groupIds = new Set(collectGroupTreeIds(rootGroup.id, current.groups));
+    const nodeIds = new Set(collectGroupMemberIds(rootGroup.id, current.groups));
+    const selectedGroups = current.groups
+      .filter((group) => groupIds.has(group.id))
+      .map((group) => group.id === rootGroup.id ? { ...group, parentGroupId: undefined } : group);
+    await window.scatter.saveCanvasGroupToolboxTemplate({
+      projectPath: current.project.path,
+      name,
+      nodes: current.nodes.filter((node) => nodeIds.has(node.id)),
+      edges: current.edges.filter((edge) => nodeIds.has(edge.source) && nodeIds.has(edge.target)),
+      groups: selectedGroups
+    });
+    setStatus(t("canvas.toolboxSaved"));
+  }, [groupToolboxTargetId, setStatus, t]);
+
+  const insertGroupFromToolbox = useCallback(async (templateId: string): Promise<void> => {
+    const current = useScatterStore.getState();
+    if (!current.project) throw new Error(t("canvas.toolboxInsertFailed"));
+    const template = await window.scatter.loadCanvasGroupToolboxTemplate(current.project.path, templateId);
+    if (!template) throw new Error(t("canvas.toolboxInsertFailed"));
+    const geometry = [
+      ...template.nodes.map((node) => ({ x: node.position.x, y: node.position.y, ...nodeBounds(node) })),
+      ...template.groups.flatMap((group) => group.bounds ? [group.bounds] : [])
+    ];
+    const minX = Math.min(...geometry.map((box) => box.x));
+    const minY = Math.min(...geometry.map((box) => box.y));
+    const maxX = Math.max(...geometry.map((box) => box.x + box.width));
+    const maxY = Math.max(...geometry.map((box) => box.y + box.height));
+    const size = { width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY) };
+    const origin = suggestNodePosition(
+      getVisibleCanvasCenterPosition(),
+      size,
+      current.nodes.map((node) => ({ x: node.position.x, y: node.position.y, ...nodeBounds(node) })),
+      "near",
+      40
+    );
+    const placed = instantiateCanvasGroupTemplate(template, origin, () => nanoid());
+    const root = placed.groups.find((group) => !group.parentGroupId);
+    if (!root) throw new Error(t("canvas.toolboxInsertFailed"));
+    commitCanvasChange({
+      nodes: [...current.nodes, ...placed.nodes],
+      edges: [...current.edges, ...placed.edges],
+      groups: [...current.groups, ...placed.groups]
+    });
+    setSelectedNodeId(null);
+    setSelectedGroupId(root.id);
+    setStatus(t("canvas.toolboxInserted"));
+  }, [commitCanvasChange, getVisibleCanvasCenterPosition, setSelectedGroupId, setSelectedNodeId, setStatus, t]);
+
   const createSectionInBounds = useCallback((bounds: CanvasBox) => {
     const state = useScatterStore.getState();
     const id = nanoid();
@@ -9330,6 +9388,10 @@ function App(): ReactElement {
                             <Icon name="section-frame" size={14} />
                             <span>{t("canvas.groupLayout")}</span>
                           </button>
+                          <button type="button" onClick={() => { setGroupToolboxTargetId(selectedGroup.id); setGroupToolboxOpen(true); }}>
+                            <Icon name="folder-plus" size={14} />
+                            <span>{t("canvas.groupAddToToolbox")}</span>
+                          </button>
                           <button type="button" onClick={() => ungroupSelection()}>
                             <Icon name="section-frame" size={14} />
                             <span>{t("canvas.ungroup")}</span>
@@ -9671,6 +9733,14 @@ function App(): ReactElement {
         onPreview={previewHistoryVersionById}
         onRestore={restoreHistoryVersionById}
         onCreateVersion={createNamedHistoryVersion}
+      />
+      <CanvasGroupToolboxDialog
+        open={groupToolboxOpen}
+        projectPath={project?.path ?? null}
+        saveGroupName={groups.find((group) => group.id === groupToolboxTargetId)?.name}
+        onOpenChange={setGroupToolboxOpen}
+        onSaveGroup={saveSelectedGroupToToolbox}
+        onInsert={insertGroupFromToolbox}
       />
       <VigglePresetsDialog
         open={presetsOpen}
