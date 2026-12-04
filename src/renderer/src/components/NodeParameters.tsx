@@ -1165,6 +1165,32 @@ function VideoFirstFrameReplaceParameters({ node, nodes, edges }: { node: Scatte
   );
 }
 
+function XyqAudioParameters({ node }: { node: ScatterNode }): ReactElement {
+  const { t } = useI18n();
+  const duration = node.data.genAudioDuration ?? 15;
+  return (
+    <section className="node-parameter-section">
+      <h3>{t("workflow.generationParameters")}</h3>
+      <label className="node-parameter-field">
+        <span>{t("xyqGen.model")}</span>
+        <input
+          className="nodrag"
+          value={node.data.genAudioModel || ""}
+          placeholder={t("xyqGen.audioNotConnected")}
+          onChange={(event) => updateNode(node.id, { genAudioModel: event.currentTarget.value || undefined })}
+        />
+      </label>
+      <ParameterSelect
+        label={t("xyqGen.duration")}
+        value={String(duration)}
+        options={[5, 10, 15, 30, 60].map((seconds) => ({ value: String(seconds), label: t("xyqGen.durationSeconds", { seconds }) }))}
+        onChange={(value) => updateNode(node.id, { genAudioDuration: Number(value) })}
+      />
+      <p className="node-parameter-hint">{t("xyqGen.audioHint")}</p>
+    </section>
+  );
+}
+
 export function NodeParameters({ node, nodes, edges }: { node: ScatterNode; nodes: ScatterNode[]; edges: ScatterEdge[] }): ReactElement {
   const { t } = useI18n();
   switch (node.data.nodeKind) {
@@ -1179,7 +1205,11 @@ export function NodeParameters({ node, nodes, edges }: { node: ScatterNode; node
     case "video-first-frame-replace": return <VideoFirstFrameReplaceParameters node={node} nodes={nodes} edges={edges} />;
     case "pixverse-generation":
     case "pixverse-image-generation":
-    case "pixverse-video-generation": return <PixverseParameters node={node} />;
+    case "pixverse-video-generation":
+    case "image-generation":
+    case "video-generation": return <PixverseParameters node={node} />;
+    case "audio-generation": return <XyqAudioParameters node={node} />;
+    case "text-note": return <ModelCallParameters node={node} />;
     case "viggle-remake": return <ViggleParameters node={node} />;
     case "viggle-image-generation": return <ViggleImageParameters node={node} />;
     case "viggle-swap-demo": return <ViggleSwapDemoParameters node={node} nodes={nodes} edges={edges} />;

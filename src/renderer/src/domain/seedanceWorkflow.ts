@@ -17,7 +17,8 @@ export const seedanceReferenceFields: Array<{ id: ReferenceFieldId; label: strin
 ];
 
 export function isPixverseGenerationKind(kind: WorkflowNodeKind | undefined): boolean {
-  return kind === "pixverse-generation" || kind === "pixverse-image-generation" || kind === "pixverse-video-generation";
+  return kind === "pixverse-generation" || kind === "pixverse-image-generation" || kind === "pixverse-video-generation"
+    || kind === "image-generation" || kind === "video-generation";
 }
 
 export function defaultNodeData(kind: WorkflowNodeKind, title: string, body = ""): ScatterNodeData {
@@ -89,10 +90,13 @@ export function defaultNodeData(kind: WorkflowNodeKind, title: string, body = ""
       viggleSwapDemo2Watermark: false
     } : {}),
     ...(isPixverseGenerationKind(kind) ? {
-      pixverseMode: kind === "pixverse-image-generation" ? "image" as const : "video" as const,
+      pixverseMode: kind === "pixverse-image-generation" || kind === "image-generation" ? "image" as const : "video" as const,
       pixverseVideoMethod: "create" as const,
       pixverseSettings: {},
       pixverseStatus: "idle" as const
+    } : {}),
+    ...(kind === "audio-generation" ? {
+      genAudioDuration: 15
     } : {}),
     ...(kind === "video-processing" ? {
       videoProcessingStatus: "idle" as const,

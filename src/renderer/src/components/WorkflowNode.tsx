@@ -14,6 +14,8 @@ import { shortcuts } from "../lib/shortcuts";
 import { taskNodeActions, filterMediaFiles, mediaAcceptMime, firstMediaAttachment, type ConnectedNodeSide } from "./nodeRuntimeActions";
 import { ActionMenuItem } from "./ui/action-menu-item";
 import { Icon } from "./ui/icon";
+import { XyqGenNode } from "./XyqGenNode";
+import { XyqTextNode } from "./XyqTextNode";
 import { IconButton } from "./ui/icon-button";
 import { TooltipAnchor } from "./ui/tooltip";
 import { Switch } from "./ui/switch";
@@ -68,7 +70,11 @@ const kindLabel: Record<WorkflowNodeKind, string> = {
   "viggle-image-generation": "Viggle Image 生图",
   "viggle-swap-demo": "视频换人 Demo",
   "viggle-swap-demo2": "视频换人 Demo2",
-  "multitrack-editor": "多轨编辑器"
+  "multitrack-editor": "多轨编辑器",
+  "image-generation": "图片生成",
+  "video-generation": "视频生成",
+  "audio-generation": "音频生成",
+  "text-note": "文本节点"
 };
 
 const kindLabelKeys: Partial<Record<WorkflowNodeKind, TranslationKey>> = {
@@ -91,7 +97,11 @@ const kindLabelKeys: Partial<Record<WorkflowNodeKind, TranslationKey>> = {
   "viggle-image-generation": "workflow.viggleImageGenerationNode",
   "viggle-swap-demo": "workflow.viggleSwapDemoNode",
   "viggle-swap-demo2": "workflow.viggleSwapDemo2Node",
-  "multitrack-editor": "workflow.multitrackEditorNode"
+  "multitrack-editor": "workflow.multitrackEditorNode",
+  "image-generation": "workflow.imageGenerationNode",
+  "video-generation": "workflow.videoGenerationNode",
+  "audio-generation": "workflow.audioGenerationNode",
+  "text-note": "workflow.textNoteNode"
 };
 
 function ReplicationWorkflowNode({ id, data, selected }: Props): ReactElement {
@@ -516,7 +526,7 @@ function GenerationOutputTray({ runs, outputNodes, currentNodeId, currentAttachm
   );
 }
 
-function NodeShell({ id, data, selected, children, icon = "tasks", status, onRun, runDisabled = false, runLabel, onOpenModelDirectory, displayTitle, titleSubtitle, isRunning = false, hideDefaultInput = false, mediaActions }: Props & { children: ReactNode; icon?: string; status?: string; onRun?: () => void; runDisabled?: boolean; runLabel?: string; onOpenModelDirectory?: () => void | Promise<void>; displayTitle?: string; titleSubtitle?: string; isRunning?: boolean; hideDefaultInput?: boolean; mediaActions?: MediaNodeMenuActions }): ReactElement {
+export function NodeShell({ id, data, selected, children, icon = "tasks", status, onRun, runDisabled = false, runLabel, onOpenModelDirectory, displayTitle, titleSubtitle, isRunning = false, hideDefaultInput = false, mediaActions, rootStyle, resizer }: Props & { children: ReactNode; icon?: string; status?: string; onRun?: () => void; runDisabled?: boolean; runLabel?: string; onOpenModelDirectory?: () => void | Promise<void>; displayTitle?: string; titleSubtitle?: string; isRunning?: boolean; hideDefaultInput?: boolean; mediaActions?: MediaNodeMenuActions; rootStyle?: CSSProperties; resizer?: ReactNode }): ReactElement {
   const { t } = useI18n();
   const kind = data.nodeKind || "task";
   const outputNodes = useConnectedTargetNodes(data.generationRunHistory?.length ? id : "");
@@ -553,7 +563,7 @@ function NodeShell({ id, data, selected, children, icon = "tasks", status, onRun
     || data.viggleSwapDemo2Status === "running"
     || data.modelStatus === "running";
   const visibleStatus = nodeIsRunning ? status : hasUnfilledMediaInput ? t("workflow.mediaInputPending") : status;
-  const acceptsMultipleInputs = data.nodeKind === "model-call" || isPixverseGenerationKind(data.nodeKind) || data.nodeKind === "viggle-remake" || data.nodeKind === "viggle-image-generation" || data.nodeKind === "replication-comparison" || data.nodeKind === "video-first-frame-replace" || data.nodeKind === "multitrack-editor";
+  const acceptsMultipleInputs = data.nodeKind === "model-call" || isPixverseGenerationKind(data.nodeKind) || data.nodeKind === "viggle-remake" || data.nodeKind === "viggle-image-generation" || data.nodeKind === "replication-comparison" || data.nodeKind === "video-first-frame-replace" || data.nodeKind === "multitrack-editor" || data.nodeKind === "image-generation" || data.nodeKind === "video-generation" || data.nodeKind === "audio-generation" || data.nodeKind === "text-note";
   const handleConnectButtonMouseDown = (side: ConnectedNodeSide, targetHandleId?: string) => (event: ReactMouseEvent<HTMLButtonElement>): void => {
     if (event.button !== 0) return;
     const startX = event.clientX;
@@ -590,7 +600,8 @@ function NodeShell({ id, data, selected, children, icon = "tasks", status, onRun
     taskNodeActions?.createConnectedNode(id, side, targetHandleId);
   };
   return (
-    <div className={`task-node workflow-node workflow-node-${data.nodeKind || "task"} ${data.replicationMode === "photo" ? "is-replication-photo" : ""} ${selected ? "is-selected" : ""} ${nodeIsRunning ? "is-running" : ""}`} data-node-id={id}>
+    <div className={`task-node workflow-node workflow-node-${data.nodeKind || "task"} ${data.replicationMode === "photo" ? "is-replication-photo" : ""} ${selected ? "is-selected" : ""} ${nodeIsRunning ? "is-running" : ""}`} data-node-id={id} style={rootStyle}>
+      {resizer}
       {!hideDefaultInput ? (
         <Handle type="target" position={Position.Left} className="node-handle" isConnectableStart={!hasParent} isConnectableEnd={!hasParent || acceptsMultipleInputs}>
           {hasParent || nodeIsRunning ? <span className="node-edge-cap" aria-hidden="true" /> : null}
@@ -2524,6 +2535,8 @@ function WorkflowNodeComponent(props: Props): ReactElement {
   if (kind === "viggle-swap-demo") return <ViggleSwapDemoNode {...props} />;
   if (kind === "viggle-swap-demo2") return <ViggleSwapDemo2Node {...props} />;
   if (kind === "multitrack-editor") return <MultitrackEditorNode {...props} />;
+  if (kind === "image-generation" || kind === "video-generation" || kind === "audio-generation") return <XyqGenNode {...props} genKind={kind} />;
+  if (kind === "text-note") return <XyqTextNode {...props} />;
   return <MediaNode {...props} />;
 }
 

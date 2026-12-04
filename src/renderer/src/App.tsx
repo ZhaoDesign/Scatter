@@ -102,6 +102,7 @@ import { AchievementsWall } from "./components/AchievementsWall";
 import { HistoryDialog } from "./components/HistoryDialog";
 import { ResultsLibrary } from "./components/ResultsLibrary";
 import { VigglePresetsDialog } from "./components/VigglePresetsDialog";
+import { XyqToolbar } from "./components/XyqToolbar";
 import { generationNodeConfig } from "./lib/generatedResults";
 import { AccessibilityPermissionDialog } from "./components/AccessibilityPermissionDialog";
 import { AssistantProviderPreferenceDialog } from "./components/AssistantProviderPreferenceDialog";
@@ -814,6 +815,16 @@ function isConnectionAllowed(connection: Pick<ScatterEdge, "source" | "sourceHan
       && (sourceNode?.data.nodeKind === "replication-analysis"
         || sourceNode?.data.nodeKind === "replication-section"
         || sourceNode?.data.nodeKind === "replication-comparison")) return true;
+    if (targetNode?.data.nodeKind === "text-note") {
+      // Text notes take multiple media references via edges; mirror the
+      // source filter in useLocalReferenceMedia so an accepted edge always
+      // shows up as a reference row.
+      return Boolean(sourceNode && (
+        sourceNode.data.nodeKind === "image-reference"
+        || sourceNode.data.nodeKind === "video-reference"
+        || (sourceNode.data.nodeKind === "media-reference" && (mediaKindOf(sourceNode) === "image" || mediaKindOf(sourceNode) === "video"))
+      ));
+    }
     const incomingEdges = edges.filter((edge) => edge.target === connection.target);
     const isTaskTarget = targetNode?.data.nodeKind === "generic-prompt" || targetNode?.data.nodeKind === "seedance-generation";
     const isMediaReferenceSource = Boolean(sourceNode && isMediaNode(sourceNode));
@@ -2649,6 +2660,10 @@ function App(): ReactElement {
       "pixverse-generation": t("workflow.pixverseGenerationNode"),
       "pixverse-image-generation": t("workflow.pixverseImageGenerationNode"),
       "pixverse-video-generation": t("workflow.pixverseVideoGenerationNode"),
+      "image-generation": t("workflow.imageGenerationNode"),
+      "video-generation": t("workflow.videoGenerationNode"),
+      "audio-generation": t("workflow.audioGenerationNode"),
+      "text-note": t("workflow.textNoteNode"),
       "viggle-remake": t("workflow.viggleRemakeNode"),
       "viggle-image-generation": t("workflow.viggleImageGenerationNode"),
       "viggle-swap-demo": t("workflow.viggleSwapDemoNode"),
@@ -4838,8 +4853,8 @@ function App(): ReactElement {
     const canvasAtStart = useScatterStore.getState();
     const node = canvasAtStart.nodes.find((item) => item.id === nodeId && isPixverseGenerationKind(item.data.nodeKind));
     if (!node) return;
-    const fixedPixverseMode = node.data.nodeKind === "pixverse-image-generation" ? "image"
-      : node.data.nodeKind === "pixverse-video-generation" ? "video" : undefined;
+    const fixedPixverseMode = node.data.nodeKind === "pixverse-image-generation" || node.data.nodeKind === "image-generation" ? "image"
+      : node.data.nodeKind === "pixverse-video-generation" || node.data.nodeKind === "video-generation" ? "video" : undefined;
     const effectivePixverseMode = fixedPixverseMode || node.data.pixverseMode || "video";
     const requestedMode: PixverseCreateMode = effectivePixverseMode === "image"
       ? "image"
@@ -4898,6 +4913,7 @@ function App(): ReactElement {
     const prompt = recoverySnapshot?.prompt || promptSource?.data.modelOutputText?.trim()
       || promptSource?.data.genericPromptText?.trim()
       || promptSource?.data.body?.trim()
+      || node.data.body?.trim()
       || "";
     if (!prompt && !recovering) {
       updateNodeData(nodeId, { pixverseStatus: "error", pixverseProgress: undefined, pixverseRunStartedAt: undefined, pixverseError: "prompt-required" });
@@ -9538,7 +9554,6 @@ function App(): ReactElement {
     ["model-call", t("workflow.modelCallNode")],
     ["text-output", t("workflow.modelCallOutputNode")],
     ["seedance-generation", t("workflow.seedanceGenerationNode")],
-    ["media-reference", t("workflow.mediaNode")],
     ["audio-reference", t("workflow.audioNode")],
     ["role-binding", t("workflow.roleBindingNode")],
     ["reference-binding", t("workflow.referenceBindingNode")],
@@ -10169,98 +10184,40 @@ function App(): ReactElement {
                     )}
                   </div>
                 )}
-                <div className="canvas-actions" aria-label={t("canvas.actions")}>
-                  <TooltipAnchor label={t("canvas.fit")} shortcut={shortcuts.fitCanvas} side="right">
-                    <IconButton className="canvas-tool-button" filled={false} icon="map-pin" size="lg" aria-label={t("canvas.fit")} onClick={fitCanvas} />
-                  </TooltipAnchor>
-                  <TooltipAnchor label={t("canvas.undo")} shortcut={shortcuts.undo} side="right">
-                    <IconButton className="canvas-tool-button" filled={false} icon="undo" size="lg" aria-label={t("canvas.undo")} disabled={!canUndo} onClick={undo} />
-                  </TooltipAnchor>
-                  <TooltipAnchor label={t("canvas.redo")} shortcut={shortcuts.redo} side="right">
-                    <IconButton className="canvas-tool-button" filled={false} icon="redo" size="lg" aria-label={t("canvas.redo")} disabled={!canRedo} onClick={redo} />
-                  </TooltipAnchor>
-                </div>
-                <div className="canvas-toolbar" aria-label={t("canvas.tools")}>
-                  <RadixDropdownMenu.Root>
-                    <TooltipAnchor label="添加工作流节点" shortcut={shortcuts.addNode}>
-                      <RadixDropdownMenu.Trigger asChild>
-                        <IconButton className="canvas-toolbar-button" filled={false} icon="plus-lg" size="lg" aria-label="添加工作流节点" />
-                      </RadixDropdownMenu.Trigger>
-                    </TooltipAnchor>
-                    <RadixDropdownMenu.Portal>
-                      <RadixDropdownMenu.Content className="dropdown-content workflow-node-menu" sideOffset={10} align="start">
-                        {workflowNodeMenuOptions.map(([kind, label]) => (
-                          <RadixDropdownMenu.Item key={kind} className="workflow-node-menu-item" onSelect={() => addNode(kind)}>{label}</RadixDropdownMenu.Item>
-                        ))}
-                      </RadixDropdownMenu.Content>
-                    </RadixDropdownMenu.Portal>
-                  </RadixDropdownMenu.Root>
-                  <span className="canvas-toolbar-divider" />
-                  <TooltipAnchor label={t("canvas.selectTool")} shortcut={shortcuts.selectTool}>
-                    <IconButton
-                      className={`canvas-toolbar-button ${canvasTool === "select" && !spacePanActive ? "is-selected" : ""}`}
-                      filled={false}
-                      icon="work-with-apps"
-                      size="lg"
-                      aria-label={t("canvas.selectTool")}
-                      aria-pressed={canvasTool === "select" && !spacePanActive}
-                      onClick={() => setCanvasTool("select")}
-                    />
-                  </TooltipAnchor>
-                  <TooltipAnchor label={t("canvas.panTool")} shortcut={shortcuts.panTool}>
-                    <IconButton
-                      className={`canvas-toolbar-button ${panModeActive ? "is-selected" : ""}`}
-                      filled={false}
-                      icon="hand-raised"
-                      size="lg"
-                      aria-label={t("canvas.panTool")}
-                      aria-pressed={panModeActive}
-                      onClick={() => setCanvasTool("pan")}
-                    />
-                  </TooltipAnchor>
-                  <TooltipAnchor label={t("canvas.sectionTool")} shortcut={shortcuts.sectionTool}>
-                    <IconButton
-                      className={`canvas-toolbar-button ${canvasTool === "section" ? "is-selected" : ""}`}
-                      filled={false}
-                      icon="section-frame"
-                      size="lg"
-                      aria-label={t("canvas.sectionTool")}
-                      aria-pressed={canvasTool === "section"}
-                      onClick={() => setCanvasTool("section")}
-                    />
-                  </TooltipAnchor>
-                  <span className="canvas-toolbar-divider" />
-                  <TooltipAnchor label={t("canvas.zoom")}>
-                    <RadixDropdownMenu.Root>
-                      <RadixDropdownMenu.Trigger asChild>
-                        <button className="canvas-zoom-trigger" type="button" aria-label={t("canvas.zoom")}>
-                          <span>{zoomPercent}%</span>
-                          <Icon name="chevron-down" size={16} />
-                        </button>
-                      </RadixDropdownMenu.Trigger>
-                      <RadixDropdownMenu.Portal>
-                        <RadixDropdownMenu.Content className="canvas-zoom-popover" side="top" sideOffset={8} align="end">
-                          <DropdownMenu className="canvas-zoom-menu" role="menu">
-                            {zoomOptions.map((option) => (
-                              <RadixDropdownMenu.Item key={option.value} asChild>
-                                <DropdownMenuItem
-                                  label={option.label}
-                                  selected={Math.abs(viewportZoom - option.value) < 0.01}
-                                  role="menuitemradio"
-                                  aria-checked={Math.abs(viewportZoom - option.value) < 0.01}
-                                  onClick={() => {
-                                    setViewportZoom(option.value);
-                                    void flowInstanceRef.current?.zoomTo(option.value);
-                                  }}
-                                />
-                              </RadixDropdownMenu.Item>
-                            ))}
-                          </DropdownMenu>
-                        </RadixDropdownMenu.Content>
-                      </RadixDropdownMenu.Portal>
-                    </RadixDropdownMenu.Root>
-                  </TooltipAnchor>
-                </div>
+                <XyqToolbar
+                  canvasTool={canvasTool}
+                  spacePanActive={spacePanActive}
+                  panModeActive={panModeActive}
+                  onSelectTool={() => setCanvasTool("select")}
+                  onPanTool={() => setCanvasTool("pan")}
+                  onFitCanvas={fitCanvas}
+                  canUndo={canUndo}
+                  canRedo={canRedo}
+                  onUndo={undo}
+                  onRedo={redo}
+                  zoomPercent={zoomPercent}
+                  viewportZoom={viewportZoom}
+                  onZoomChange={(value) => {
+                    setViewportZoom(value);
+                    void flowInstanceRef.current?.zoomTo(value);
+                  }}
+                  onAddNode={(kind) => addNode(kind)}
+                  nodeMenuOptions={workflowNodeMenuOptions}
+                  onOpenResults={openResultsView}
+                  onOpenPresets={() => setPresetsOpen(true)}
+                  onOpenHistory={() => handleHistoryOpenChange(true)}
+                  labels={{
+                    selectTool: t("canvas.selectTool"),
+                    panTool: t("canvas.panTool"),
+                    fit: t("canvas.fit"),
+                    undo: t("canvas.undo"),
+                    redo: t("canvas.redo"),
+                    zoom: t("canvas.zoom"),
+                    results: t("results.title"),
+                    presets: t("presets.title"),
+                    history: t("history.title")
+                  }}
+                />
               </div>
               {canvasOverlayDrawer}
             </>

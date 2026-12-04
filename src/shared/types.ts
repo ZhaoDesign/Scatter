@@ -349,7 +349,11 @@ export type WorkflowNodeKind =
   | "viggle-image-generation"
   | "viggle-swap-demo"
   | "viggle-swap-demo2"
-  | "multitrack-editor";
+  | "multitrack-editor"
+  | "image-generation"
+  | "video-generation"
+  | "audio-generation"
+  | "text-note";
 
 export type TimelineTrackKind = "video" | "audio" | "text";
 
@@ -1275,6 +1279,12 @@ export interface ScatterNodeData extends Record<string, unknown> {
   timelineOutputNodeId?: string;
   pixverseMode?: "image" | "video";
   pixverseVideoMethod?: "create" | "reference";
+  /** 小云雀式生成节点（image-generation / video-generation）：风格选择，仅作记录，暂未映射到 PixVerse 调用参数。 */
+  genStyle?: string;
+  /** 音频生成节点（audio-generation）：目标模型 ID，仅作记录——音频生成尚未接入执行路径。 */
+  genAudioModel?: string;
+  /** 音频生成节点（audio-generation）：目标时长（秒），默认 15。 */
+  genAudioDuration?: number;
   pixverseModel?: string;
   pixverseModelSource?: "default" | "custom";
   pixverseSettings?: Record<string, PixverseGenerationParameter>;
