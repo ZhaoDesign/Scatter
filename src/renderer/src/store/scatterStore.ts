@@ -30,6 +30,15 @@ interface CanvasChange {
   groups?: CanvasGroup[];
 }
 
+function documentWithCanvasGraph(
+  document: ScatterDocument | null,
+  nodes: ScatterNode[],
+  edges: ScatterEdge[],
+  groups: CanvasGroup[]
+): ScatterDocument | null {
+  return document ? { ...document, nodes, edges, groups } : null;
+}
+
 interface ScatterState {
   project: ScatterProjectInfo | null;
   document: ScatterDocument | null;
@@ -42,6 +51,7 @@ interface ScatterState {
   status: string;
   pixverseImageDefaultModel: string;
   pixverseImageDefaultModelReady: boolean;
+  pixverseHiddenModels: string[];
   pixverseImageCliDefaultModel: string | null;
   runningNodeId: string | null;
   isSaving: boolean;
@@ -49,6 +59,8 @@ interface ScatterState {
   canRedo: boolean;
   history: CanvasHistory;
   setProjectDocument: (project: ScatterProjectInfo, document: ScatterDocument) => void;
+  renameProjectName: (name: string) => void;
+  renameCanvasName: (name: string) => void;
   clearProject: () => void;
   setNodes: (nodes: ScatterNode[]) => void;
   setEdges: (edges: ScatterEdge[]) => void;
@@ -67,6 +79,7 @@ interface ScatterState {
   setTheme: (theme: "light" | "dark") => void;
   setStatus: (status: string) => void;
   setPixverseImageDefaultModel: (model: string) => void;
+  setPixverseHiddenModels: (models: string[]) => void;
   setPixverseImageCliDefaultModel: (model: string) => void;
   setRunningNodeId: (nodeId: string | null) => void;
   setSaving: (isSaving: boolean) => void;
@@ -116,6 +129,10 @@ function cloneGroupForHistory(group: CanvasGroup): CanvasGroup {
   };
   if (group.bounds) cloned.bounds = { ...group.bounds };
   if (group.parentGroupId) cloned.parentGroupId = group.parentGroupId;
+  if (group.appearance) cloned.appearance = {
+    ...group.appearance,
+    ...(group.appearance.cornerRadii ? { cornerRadii: { ...group.appearance.cornerRadii } } : {})
+  };
   if (group.layout) {
     cloned.layout = { ...group.layout, padding: { ...group.layout.padding }, childOrder: [...group.layout.childOrder] };
   }
@@ -170,11 +187,15 @@ export const useScatterStore = create<ScatterState>((set, get) => {
   const applySnapshot = (snapshot: CanvasSnapshot): void => {
     const state = get();
     const selectedNodeId = state.selectedNodeId && snapshot.nodes.some((node) => node.id === state.selectedNodeId) ? state.selectedNodeId : null;
+    const nodes = restoreSnapshotNodes(snapshot, state.nodes, selectedNodeId);
+    const edges = snapshot.edges.map(cloneEdgeForHistory);
+    const groups = snapshot.groups.map(cloneGroupForHistory);
 
     set({
-      nodes: restoreSnapshotNodes(snapshot, state.nodes, selectedNodeId),
-      edges: snapshot.edges.map(cloneEdgeForHistory),
-      groups: snapshot.groups.map(cloneGroupForHistory),
+      nodes,
+      edges,
+      groups,
+      document: documentWithCanvasGraph(state.document, nodes, edges, groups),
       selectedNodeId
     });
   };
@@ -211,6 +232,7 @@ export const useScatterStore = create<ScatterState>((set, get) => {
     status: "Ready",
     pixverseImageDefaultModel: defaultAppSettings.pixverseImageDefaultModel,
     pixverseImageDefaultModelReady: false,
+    pixverseHiddenModels: defaultAppSettings.pixverseHiddenModels,
     pixverseImageCliDefaultModel: null,
     runningNodeId: null,
     isSaving: false,
@@ -221,13 +243,15 @@ export const useScatterStore = create<ScatterState>((set, get) => {
       future: [],
       transactionStart: null
     },
-    setProjectDocument: (project, document) =>
+    setProjectDocument: (project, document) => {
+      const nodes = document.nodes.map((node) => ({ ...node, selected: false }));
+      const groups = (document.groups ?? []).map(cloneGroupForHistory);
       set({
         project,
-        document,
-        nodes: document.nodes.map((node) => ({ ...node, selected: false })),
+        document: { ...document, nodes, groups },
+        nodes,
         edges: document.edges,
-        groups: (document.groups ?? []).map(cloneGroupForHistory),
+        groups,
         selectedNodeId: null,
         runningNodeId: null,
         status: `Opened ${project.name}`,
@@ -238,7 +262,20 @@ export const useScatterStore = create<ScatterState>((set, get) => {
           future: [],
           transactionStart: null
         }
-      }),
+      });
+    },
+    renameProjectName: (name) => set((state) => state.project ? { project: { ...state.project, name } } : {}),
+    renameCanvasName: (name) => set((state) => {
+      if (!state.project || !state.document) return {};
+      return {
+        project: {
+          ...state.project,
+          canvasName: name,
+          canvases: state.project.canvases?.map((canvas) => canvas.id === state.project?.canvasId ? { ...canvas, name } : canvas)
+        },
+        document: { ...state.document, projectName: name }
+      };
+    }),
     clearProject: () =>
       set({
         project: null,
@@ -258,14 +295,24 @@ export const useScatterStore = create<ScatterState>((set, get) => {
           transactionStart: null
         }
       }),
-    setNodes: (nodes) => set({ nodes }),
-    setEdges: (edges) => set({ edges }),
+    setNodes: (nodes) => {
+      const state = get();
+      set({ nodes, document: documentWithCanvasGraph(state.document, nodes, state.edges, state.groups) });
+    },
+    setEdges: (edges) => {
+      const state = get();
+      set({ edges, document: documentWithCanvasGraph(state.document, state.nodes, edges, state.groups) });
+    },
     replaceCanvasLive: (change) => {
       const state = get();
+      const nodes = change.nodes ?? state.nodes;
+      const edges = change.edges ?? state.edges;
+      const groups = change.groups ?? state.groups;
       set({
-        nodes: change.nodes ?? state.nodes,
-        edges: change.edges ?? state.edges,
-        groups: change.groups ?? state.groups
+        nodes,
+        edges,
+        groups,
+        document: documentWithCanvasGraph(state.document, nodes, edges, groups)
       });
     },
     commitCanvasChange: (change) => {
@@ -273,12 +320,14 @@ export const useScatterStore = create<ScatterState>((set, get) => {
       const nextNodes = change.nodes ?? state.nodes;
       const nextEdges = change.edges ?? state.edges;
       const nextGroups = change.groups ?? state.groups;
+      const document = documentWithCanvasGraph(state.document, nextNodes, nextEdges, nextGroups);
 
       if (state.history.transactionStart) {
         set({
           nodes: nextNodes,
           edges: nextEdges,
-          groups: nextGroups
+          groups: nextGroups,
+          document
         });
         return;
       }
@@ -290,7 +339,8 @@ export const useScatterStore = create<ScatterState>((set, get) => {
         set({
           nodes: nextNodes,
           edges: nextEdges,
-          groups: nextGroups
+          groups: nextGroups,
+          document
         });
         return;
       }
@@ -305,6 +355,7 @@ export const useScatterStore = create<ScatterState>((set, get) => {
         nodes: nextNodes,
         edges: nextEdges,
         groups: nextGroups,
+        document,
         history,
         ...historyFlags(history)
       });
@@ -387,7 +438,8 @@ export const useScatterStore = create<ScatterState>((set, get) => {
                 ...node,
                 data: {
                   ...node.data,
-                  attachments: [...node.data.attachments, ...attachments]
+                  attachments: node.data.nodeKind === "media-reference" ? attachments : [...node.data.attachments, ...attachments],
+                  ...(node.data.nodeKind === "media-reference" && (attachments[0]?.kind === "image" || attachments[0]?.kind === "video" || attachments[0]?.kind === "audio") ? { mediaKind: attachments[0].kind } : {})
                 }
               }
             : node
@@ -415,25 +467,27 @@ export const useScatterStore = create<ScatterState>((set, get) => {
     setTheme: (theme) => set({ theme }),
     setStatus: (status) => set({ status }),
     setPixverseImageDefaultModel: (pixverseImageDefaultModel) => set({ pixverseImageDefaultModel, pixverseImageDefaultModelReady: true }),
+    setPixverseHiddenModels: (pixverseHiddenModels) => set({ pixverseHiddenModels: [...new Set(pixverseHiddenModels)] }),
     setPixverseImageCliDefaultModel: (pixverseImageCliDefaultModel) => {
       if (get().pixverseImageCliDefaultModel !== pixverseImageCliDefaultModel) set({ pixverseImageCliDefaultModel });
     },
     setRunningNodeId: (runningNodeId) => set({ runningNodeId }),
     setSaving: (isSaving) => set({ isSaving }),
-    markNodeRun: (nodeId, runMode) =>
-      set({
-        nodes: get().nodes.map((node) =>
-          node.id === nodeId
-            ? {
-                ...node,
-                data: {
-                  ...node.data,
-                  runMode,
-                  lastRunAt: new Date().toISOString()
-                }
+    markNodeRun: (nodeId, runMode) => {
+      const state = get();
+      const nodes = state.nodes.map((node) =>
+        node.id === nodeId
+          ? {
+              ...node,
+              data: {
+                ...node.data,
+                runMode,
+                lastRunAt: new Date().toISOString()
               }
-            : node
-        )
-      })
+            }
+          : node
+      );
+      set({ nodes, document: documentWithCanvasGraph(state.document, nodes, state.edges, state.groups) });
+    }
   };
 });

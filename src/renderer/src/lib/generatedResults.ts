@@ -9,10 +9,12 @@ export interface MediaRef {
 export function collectGeneratedResults(nodes: ScatterNode[]): GeneratedResultItem[] {
   const out: GeneratedResultItem[] = [];
   for (const node of nodes) {
-    if (node.data.nodeKind !== "image-reference" && node.data.nodeKind !== "video-reference") continue;
+    if (node.data.nodeKind !== "image-reference" && node.data.nodeKind !== "video-reference" && node.data.nodeKind !== "audio-reference" && node.data.nodeKind !== "media-reference") continue;
     for (const attachment of node.data.attachments) {
       if (attachment.source !== "generated") continue;
-      const kind = attachment.kind === "video" ? "video" : "image";
+      if (attachment.kind !== "image" && attachment.kind !== "video" && attachment.kind !== "audio") continue;
+      if (attachment.kind === "audio" && node.data.nodeKind !== "media-reference" && node.data.nodeKind !== "audio-reference") continue;
+      const kind = attachment.kind;
       const isViggle = Boolean(node.data.viggleGenerationNodeId);
       out.push({
         id: `${node.id}:${attachment.id}`,
@@ -34,9 +36,9 @@ export function collectGeneratedResults(nodes: ScatterNode[]): GeneratedResultIt
 export function collectAllMedia(nodes: ScatterNode[]): MediaRef[] {
   const out: MediaRef[] = [];
   for (const node of nodes) {
-    if (node.data.nodeKind !== "image-reference" && node.data.nodeKind !== "video-reference") continue;
+    if (node.data.nodeKind !== "image-reference" && node.data.nodeKind !== "video-reference" && node.data.nodeKind !== "audio-reference" && node.data.nodeKind !== "media-reference") continue;
     for (const attachment of node.data.attachments) {
-      if (attachment.kind !== "image" && attachment.kind !== "video") continue;
+      if (attachment.kind !== "image" && attachment.kind !== "video" && attachment.kind !== "audio") continue;
       out.push({ attachment, nodeId: node.id, nodeTitle: node.data.title });
     }
   }

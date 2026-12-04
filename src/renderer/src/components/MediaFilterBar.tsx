@@ -7,9 +7,10 @@ interface MediaFilterBarProps {
   filter: MediaFilterState;
   onChange: (filter: MediaFilterState) => void;
   showKind?: boolean;
+  showAudio?: boolean;
 }
 
-export function MediaFilterBar({ filter, onChange, showKind = true }: MediaFilterBarProps): ReactElement {
+export function MediaFilterBar({ filter, onChange, showKind = true, showAudio = true }: MediaFilterBarProps): ReactElement {
   const { t } = useI18n();
   const set = (patch: Partial<MediaFilterState>): void => onChange({ ...filter, ...patch });
   return (
@@ -19,6 +20,7 @@ export function MediaFilterBar({ filter, onChange, showKind = true }: MediaFilte
           <SegmentedItem icon="tasks" selected={filter.kind === "all"} aria-label={t("mediaFilter.all")} onClick={() => set({ kind: "all" as MediaKindFilter })} />
           <SegmentedItem icon="image-square" selected={filter.kind === "image"} aria-label={t("results.images")} onClick={() => set({ kind: "image" as MediaKindFilter })} />
           <SegmentedItem icon="video" selected={filter.kind === "video"} aria-label={t("results.videos")} onClick={() => set({ kind: "video" as MediaKindFilter })} />
+          {showAudio ? <SegmentedItem icon="voice-5-bars, soundwave.svg" selected={filter.kind === "audio"} aria-label={t("results.audios")} onClick={() => set({ kind: "audio" as MediaKindFilter })} /> : null}
         </Segmented>
       ) : null}
       <select className="media-filter-select" aria-label={t("mediaFilter.sourceAll")} value={filter.source} onChange={(e) => set({ source: e.currentTarget.value as MediaSourceFilter })}>

@@ -1,49 +1,105 @@
-import { memo, useEffect, useRef, useState, type ChangeEvent, type DragEvent, type MouseEvent as ReactMouseEvent, type ReactElement, type ReactNode, type SyntheticEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent as ReactMouseEvent, type ReactElement, type ReactNode, type SyntheticEvent } from "react";
+import { createPortal } from "react-dom";
 import { Handle, Position } from "@xyflow/react";
-import type { PixverseCapabilityValue, PixverseCreateCapabilities, PixverseCreateMode, PixverseGenerationError, PixverseParameterCapability, ScatterNode, ScatterNodeData, TaskReferenceAssignment, WorkflowNodeKind } from "../../../shared/types";
-import { seedanceReferenceFields } from "../domain/seedanceWorkflow";
-import { canUseGenerationMedia, depthOutputVideoIds } from "../domain/referenceAssignments";
+import { useShallow } from "zustand/react/shallow";
+import type { Attachment, ModelCallProvider, ModelCallReasoningEffort, PixverseCapabilityValue, PixverseCreateCapabilities, PixverseCreateMode, PixverseGenerationError, PixverseParameterCapability, PixverseTaskStatus, ScatterNode, ScatterNodeData, ViggleProgressPhase, ViggleSwapDemoStage, WorkflowNodeKind } from "../../../shared/types";
+import { isPixverseGenerationKind, seedanceReferenceFields } from "../domain/seedanceWorkflow";
+import { canUseGenerationMedia, depthOutputVideoIds, isImageMediaNode, isLegacyTargetMediaTitle, isMediaNode, isVideoMediaNode, mediaKindOf, mediaKindOfAttachment } from "../domain/referenceAssignments";
 import { replicationScopeSectionSpecs } from "../domain/replicationSections";
 import { useI18n } from "../lib/i18n";
+import type { TranslationKey } from "../lib/translations";
+import { viggleCostCredits, viggleImageCostCredits, viggleProgressPercent } from "../../../shared/vigglePricing";
 import { useScatterStore } from "../store/scatterStore";
 import { shortcuts } from "../lib/shortcuts";
 import { taskNodeActions, filterMediaFiles, mediaAcceptMime, firstMediaAttachment, type ConnectedNodeSide } from "./nodeRuntimeActions";
 import { ActionMenuItem } from "./ui/action-menu-item";
-import { DropdownMenu, DropdownMenuItem } from "./ui/dropdown-menu";
-import { DropdownTrigger } from "./ui/dropdown-trigger";
 import { Icon } from "./ui/icon";
 import { IconButton } from "./ui/icon-button";
-import { Switch } from "./ui/switch";
-import { Toast, ToastViewport } from "./ui/toast";
 import { TooltipAnchor } from "./ui/tooltip";
+import { Switch } from "./ui/switch";
+import { TaskSkillPicker } from "./TaskSkillPicker";
+import { EagleSaveDialog } from "./EagleSaveDialog";
 import { AutoResizeTextarea } from "./ui/auto-resize-textarea";
+import { Toast, ToastViewport } from "./ui/toast";
 import * as RadixDropdownMenu from "@radix-ui/react-dropdown-menu";
 
 type Props = { id: string; data: ScatterNodeData; selected?: boolean };
+type MediaNodeMenuActions = {
+  onSaveToEagle: () => void;
+  onDownload: () => void;
+  onToggleAudio?: () => void;
+  audioEnabled?: boolean;
+  audioBusy?: boolean;
+  downloadLabel: "workflow.downloadVideo" | "workflow.downloadMedia";
+  saveDisabled: boolean;
+  downloadDisabled: boolean;
+};
+
+function formatElapsedTime(durationMs: number): string {
+  const totalSeconds = Math.max(0, Math.floor(durationMs / 1000));
+  return `${String(Math.floor(totalSeconds / 60)).padStart(2, "0")}:${String(totalSeconds % 60).padStart(2, "0")}`;
+}
 
 const kindLabel: Record<WorkflowNodeKind, string> = {
-  task: "任务节点",
+  task: "文本输入节点",
+  "model-call": "大模型推理",
+  "text-output": "模型输出",
   "generic-prompt": "通用提示词",
   "replication-analysis": "复刻分析",
   "replication-section": "复刻分类",
   "replication-scope": "复刻范围组",
   "replication-comparison": "结果对比",
   "seedance-generation": "Seedance 生成",
-  "image-reference": "图片节点",
-  "video-reference": "视频节点",
+  "media-reference": "媒体节点",
+  "image-reference": "图片素材",
+  "video-reference": "视频素材",
+  "audio-reference": "音频素材",
   "reference-binding": "参考绑定",
   "role-binding": "角色绑定",
-  "depth-conversion": "深度视频转换",
-  "pixverse-generation": "PixVerse CLI 生成",
-  "viggle-remake": "Viggle Remake"
+  "depth-conversion": "深度图转换",
+  "video-frame-extract": "首帧提取",
+  "audio-extract": "音频提取",
+  "video-processing": "视频预处理",
+  "video-first-frame-replace": "视频首帧替换",
+  "pixverse-generation": "PixVerse 生成",
+  "pixverse-image-generation": "PixVerse 图像生成",
+  "pixverse-video-generation": "PixVerse 视频生成",
+  "viggle-remake": "Viggle Remake",
+  "viggle-image-generation": "Viggle Image 生图",
+  "viggle-swap-demo": "视频换人 Demo",
+  "viggle-swap-demo2": "视频换人 Demo2",
+  "multitrack-editor": "多轨编辑器"
+};
+
+const kindLabelKeys: Partial<Record<WorkflowNodeKind, TranslationKey>> = {
+  task: "startupBlank.task",
+  "model-call": "workflow.modelCallNode",
+  "text-output": "workflow.modelCallOutputNode",
+  "image-reference": "workflow.imageNode",
+  "video-reference": "workflow.videoNode",
+  "audio-reference": "workflow.audioNode",
+  "role-binding": "workflow.roleBindingNode",
+  "reference-binding": "workflow.referenceBindingNode",
+  "depth-conversion": "workflow.depthNode",
+  "video-frame-extract": "workflow.frameExtractNode",
+  "audio-extract": "workflow.audioExtractNode",
+  "video-processing": "workflow.videoProcessingNode",
+  "video-first-frame-replace": "workflow.firstFrameReplaceNode",
+  "pixverse-image-generation": "workflow.pixverseImageGenerationNode",
+  "pixverse-video-generation": "workflow.pixverseVideoGenerationNode",
+  "viggle-remake": "workflow.viggleRemakeNode",
+  "viggle-image-generation": "workflow.viggleImageGenerationNode",
+  "viggle-swap-demo": "workflow.viggleSwapDemoNode",
+  "viggle-swap-demo2": "workflow.viggleSwapDemo2Node",
+  "multitrack-editor": "workflow.multitrackEditorNode"
 };
 
 function ReplicationWorkflowNode({ id, data, selected }: Props): ReactElement {
   const { t } = useI18n();
   const isComparison = data.nodeKind === "replication-comparison";
   const isPhoto = data.replicationMode === "photo";
-  const canvasNodes = useScatterStore((state) => state.nodes);
-  const canvasEdges = useScatterStore((state) => state.edges);
+  const comparisonSources = useConnectedSourceNodes(id, false);
+  const analysisSources = useConnectedSourceNodes(data.replicationAnalysisNodeId || "", false);
   const categoryFields = data.replicationCategoryFields || [];
   const categoryGroups = Array.from(categoryFields.reduce((groups, field) => {
     const group = groups.get(field.groupId) || { title: field.groupTitle, fields: [] as typeof categoryFields };
@@ -56,16 +112,12 @@ function ReplicationWorkflowNode({ id, data, selected }: Props): ReactElement {
       : data.replicationStatus === "error" ? "需要重试" : undefined;
   const differences = data.replicationDifferences || [];
   const comparisonInputs = isComparison
-    ? canvasEdges
-      .filter((edge) => edge.target === id && !edge.targetHandle)
-      .map((edge) => canvasNodes.find((node) => node.id === edge.source))
+    ? comparisonSources
       .filter((node): node is ScatterNode => Boolean(node
         && (node.data.nodeKind === "image-reference" || node.data.nodeKind === "video-reference")
         && node.data.attachments.some((attachment) => attachment.kind === "image" || attachment.kind === "video")))
     : [];
-  const analysisSourceIds = new Set(canvasEdges
-    .filter((edge) => edge.target === data.replicationAnalysisNodeId && !edge.targetHandle)
-    .map((edge) => edge.source));
+  const analysisSourceIds = new Set(analysisSources.map((node) => node.id));
   const assignedTargetIds = Object.entries(data.referenceAssignments || {})
     .filter(([, assignment]) => /target|目标/i.test(assignment.purpose))
     .map(([sourceId]) => sourceId);
@@ -363,22 +415,91 @@ function summarizePhotoInstructions(text: string): string {
   return `${head.slice(0, end).join("").trimEnd()}…`;
 }
 
-function isMediaKind(kind: WorkflowNodeKind): kind is "image-reference" | "video-reference" {
-  return kind === "image-reference" || kind === "video-reference";
+function isMediaKind(kind: WorkflowNodeKind): kind is "media-reference" | "image-reference" | "video-reference" | "audio-reference" {
+  return kind === "media-reference" || kind === "image-reference" || kind === "video-reference" || kind === "audio-reference";
 }
 
-function mediaAccept(kind: WorkflowNodeKind): "image" | "video" {
-  return kind === "image-reference" ? "image" : "video";
+function mediaAccept(kind: WorkflowNodeKind): "image" | "video" | "audio" | "visual" | "any" {
+  return kind === "image-reference" ? "image" : kind === "video-reference" ? "video" : kind === "audio-reference" ? "audio" : "visual";
 }
 
-function NodeShell({ id, data, selected, children, icon = "tasks", status, onRun, runDisabled = false, runLabel, onOpenModelDirectory, displayTitle, titleSubtitle }: Props & { children: ReactNode; icon?: string; status?: string; onRun?: () => void; runDisabled?: boolean; runLabel?: string; onOpenModelDirectory?: () => void | Promise<void>; displayTitle?: string; titleSubtitle?: string }): ReactElement {
+function useConnectedSourceNodes(nodeId: string, includeTargetHandles = true): ScatterNode[] {
+  return useScatterStore(useShallow((state) => {
+    const sourceIds = [...new Set(state.edges
+      .filter((edge) => edge.target === nodeId && (includeTargetHandles || !edge.targetHandle))
+      .map((edge) => edge.source))];
+    return sourceIds
+      .map((sourceId) => state.nodes.find((node) => node.id === sourceId))
+      .filter((node): node is ScatterNode => Boolean(node));
+  }));
+}
+
+function useConnectedSourcesByHandle(nodeId: string): Map<string, ScatterNode> {
+  const flatEntries = useScatterStore(useShallow((state) => {
+    const entries: Array<string | ScatterNode> = [];
+    for (const edge of state.edges) {
+      if (edge.target !== nodeId || !edge.targetHandle) continue;
+      const source = state.nodes.find((node) => node.id === edge.source);
+      if (source) entries.push(edge.targetHandle, source);
+    }
+    return entries;
+  }));
+  return useMemo(() => {
+    const sources = new Map<string, ScatterNode>();
+    for (let index = 0; index + 1 < flatEntries.length; index += 2) {
+      const handle = flatEntries[index];
+      const source = flatEntries[index + 1];
+      if (typeof handle === "string" && typeof source === "object") sources.set(handle, source as ScatterNode);
+    }
+    return sources;
+  }, [flatEntries]);
+}
+
+function useConnectedSourceNodesForHandle(nodeId: string, targetHandleId: string): ScatterNode[] {
+  return useScatterStore(useShallow((state) => state.edges
+    .filter((edge) => edge.target === nodeId && edge.targetHandle === targetHandleId)
+    .map((edge) => state.nodes.find((node) => node.id === edge.source))
+    .filter((node): node is ScatterNode => Boolean(node))));
+}
+
+function NodeShell({ id, data, selected, children, icon = "tasks", status, onRun, runDisabled = false, runLabel, onOpenModelDirectory, displayTitle, titleSubtitle, isRunning = false, hideDefaultInput = false, mediaActions }: Props & { children: ReactNode; icon?: string; status?: string; onRun?: () => void; runDisabled?: boolean; runLabel?: string; onOpenModelDirectory?: () => void | Promise<void>; displayTitle?: string; titleSubtitle?: string; isRunning?: boolean; hideDefaultInput?: boolean; mediaActions?: MediaNodeMenuActions }): ReactElement {
   const { t } = useI18n();
+  const kind = data.nodeKind || "task";
+  const kindLabelKey = kindLabelKeys[kind];
+  const localizedKindLabel = kindLabelKey ? t(kindLabelKey) : kindLabel[kind];
   const previewOnly = useScatterStore((state) => state.document?.executionMode === "preview-only");
+  const connectedSources = useConnectedSourceNodes(id);
+  const recoveryOutputMode = kind === "pixverse-image-generation" ? "image"
+    : kind === "pixverse-video-generation" ? "video" : data.pixverseMode || "video";
+  const recoveryMode = recoveryOutputMode === "image" ? "image" : data.pixverseVideoMethod === "reference" ? "reference" : "video";
+  const canRecoverPixverseTask = isPixverseGenerationKind(kind)
+    && Boolean(data.pixverseTaskIds?.length)
+    && data.pixverseRecoveryMode === recoveryMode;
+  const hasUnfilledMediaInput = !canRecoverPixverseTask && connectedSources.some((source) => isMediaNode(source) && source.data.attachments.length === 0);
   const suppressConnectButtonClickRef = useRef(false);
+  const storeIsRunning = useScatterStore((state) => state.runningNodeId === id);
   const hasParent = useScatterStore((state) => state.edges.some((edge) => edge.target === id));
   const hasChild = useScatterStore((state) => state.edges.some((edge) => edge.source === id));
-  const acceptsMultipleInputs = data.nodeKind === "pixverse-generation" || data.nodeKind === "viggle-remake" || data.nodeKind === "replication-comparison";
-  const handleConnectButtonMouseDown = (side: ConnectedNodeSide) => (event: ReactMouseEvent<HTMLButtonElement>): void => {
+  const nodeIsRunning = isRunning
+    || storeIsRunning
+    || data.genericPromptStatus === "generating"
+    || data.replicationStatus === "running"
+    || data.depthStatus === "preparing"
+    || data.depthStatus === "converting"
+    || data.depthStatus === "cpu-fallback"
+    || data.videoFrameExtractionStatus === "extracting"
+    || data.audioExtractionStatus === "extracting"
+    || data.videoProcessingStatus === "processing"
+    || data.videoFirstFrameReplaceStatus === "replacing"
+    || data.pixverseStatus === "running"
+    || data.viggleStatus === "running"
+    || data.viggleImageStatus === "running"
+    || data.viggleSwapDemoStatus === "running"
+    || data.viggleSwapDemo2Status === "running"
+    || data.modelStatus === "running";
+  const visibleStatus = nodeIsRunning ? status : hasUnfilledMediaInput ? t("workflow.mediaInputPending") : status;
+  const acceptsMultipleInputs = data.nodeKind === "model-call" || isPixverseGenerationKind(data.nodeKind) || data.nodeKind === "viggle-remake" || data.nodeKind === "viggle-image-generation" || data.nodeKind === "replication-comparison" || data.nodeKind === "video-first-frame-replace" || data.nodeKind === "multitrack-editor";
+  const handleConnectButtonMouseDown = (side: ConnectedNodeSide, targetHandleId?: string) => (event: ReactMouseEvent<HTMLButtonElement>): void => {
     if (event.button !== 0) return;
     const startX = event.clientX;
     const startY = event.clientY;
@@ -398,36 +519,39 @@ function NodeShell({ id, data, selected, children, icon = "tasks", status, onRun
       suppressConnectButtonClickRef.current = true;
       if (dragged) return;
       upEvent.preventDefault();
-      taskNodeActions?.createConnectedNode(id, side);
+      taskNodeActions?.createConnectedNode(id, side, targetHandleId);
     };
 
     window.addEventListener("mousemove", handleMouseMove);
     window.addEventListener("mouseup", handleMouseUp);
   };
-  const handleConnectButtonClick = (side: ConnectedNodeSide) => (event: ReactMouseEvent<HTMLButtonElement>): void => {
+  const handleConnectButtonClick = (side: ConnectedNodeSide, targetHandleId?: string) => (event: ReactMouseEvent<HTMLButtonElement>): void => {
     event.stopPropagation();
     if (suppressConnectButtonClickRef.current) {
       suppressConnectButtonClickRef.current = false;
       event.preventDefault();
       return;
     }
-    taskNodeActions?.createConnectedNode(id, side);
+    taskNodeActions?.createConnectedNode(id, side, targetHandleId);
   };
   return (
-    <div className={`task-node workflow-node workflow-node-${data.nodeKind || "task"} ${data.replicationMode === "photo" ? "is-replication-photo" : ""} ${selected ? "is-selected" : ""}`} data-node-id={id}>
-      <Handle type="target" position={Position.Left} className="node-handle" isConnectableStart={!hasParent} isConnectableEnd={!hasParent || acceptsMultipleInputs}>
-        {hasParent ? <span className="node-edge-cap" aria-hidden="true" /> : <button className="node-connect-button" type="button" aria-label={t("task.connectLeft")} onMouseDown={handleConnectButtonMouseDown("left")} onClick={handleConnectButtonClick("left")}><Icon name="plus-lg" size={16} /></button>}
-      </Handle>
+    <div className={`task-node workflow-node workflow-node-${data.nodeKind || "task"} ${data.replicationMode === "photo" ? "is-replication-photo" : ""} ${selected ? "is-selected" : ""} ${nodeIsRunning ? "is-running" : ""}`} data-node-id={id}>
+      {!hideDefaultInput ? (
+        <Handle type="target" position={Position.Left} className="node-handle" isConnectableStart={!hasParent} isConnectableEnd={!hasParent || acceptsMultipleInputs}>
+          {hasParent || nodeIsRunning ? <span className="node-edge-cap" aria-hidden="true" /> : null}
+          {!hasParent || acceptsMultipleInputs ? <button className="node-connect-button" type="button" aria-label={t("task.connectLeft")} onMouseDown={handleConnectButtonMouseDown("left")} onClick={handleConnectButtonClick("left")}><Icon name="plus-lg" size={16} /></button> : null}
+        </Handle>
+      ) : null}
       <div className="task-node-header workflow-node-header">
         <div className={`workflow-node-title ${titleSubtitle ? "workflow-node-title-stacked" : ""}`}>
           <Icon name={icon} size={17} />
           <span className="workflow-node-title-copy">
-            <strong>{displayTitle || data.title || kindLabel[data.nodeKind || "task"]}</strong>
+            <strong>{displayTitle || data.title || localizedKindLabel}</strong>
             {titleSubtitle ? <small className="workflow-node-subtitle">{titleSubtitle}</small> : null}
           </span>
         </div>
-        {status ? <span className="workflow-node-status">{status}</span> : null}
-        {onRun ? <TooltipAnchor className="nodrag" label={previewOnly ? t("status.previewOnly") : runLabel || t("workflow.runDepth")} shortcut={shortcuts.runCurrentTask}><IconButton className="nodrag" filled={false} icon="play-1" size="lg" aria-label={previewOnly ? t("status.previewOnly") : runLabel || t("workflow.runDepth")} disabled={previewOnly || runDisabled} onClick={onRun} /></TooltipAnchor> : null}
+        {visibleStatus ? <span className={`workflow-node-status ${nodeIsRunning ? "is-running" : ""} ${hasUnfilledMediaInput ? "is-pending" : ""} ${data.nodeKind === "viggle-remake" && status === t("workflow.viggleNotConfigured") ? "is-not-configured" : ""}`}>{visibleStatus}</span> : null}
+        {onRun ? <TooltipAnchor className="nodrag" label={previewOnly ? t("status.previewOnly") : nodeIsRunning ? visibleStatus || runLabel || t("workflow.runDepth") : visibleStatus || runLabel || t("workflow.runDepth")} shortcut={shortcuts.runCurrentTask}><IconButton className="nodrag" filled={false} icon="play-1" loading={nodeIsRunning} size="lg" aria-label={previewOnly ? t("status.previewOnly") : nodeIsRunning ? visibleStatus || runLabel || t("workflow.runDepth") : visibleStatus || runLabel || t("workflow.runDepth")} disabled={previewOnly || runDisabled || nodeIsRunning || hasUnfilledMediaInput} onClick={onRun} /></TooltipAnchor> : null}
         <RadixDropdownMenu.Root>
           <RadixDropdownMenu.Trigger asChild>
             <IconButton className="nodrag" filled={false} icon="dots-horizontal" size="lg" aria-label={t("workflow.nodeMenu")} />
@@ -436,27 +560,183 @@ function NodeShell({ id, data, selected, children, icon = "tasks", status, onRun
             <RadixDropdownMenu.Content className="dropdown-content node-action-menu" sideOffset={8} align="end">
               {onOpenModelDirectory ? <RadixDropdownMenu.Item asChild onSelect={() => void onOpenModelDirectory()}><ActionMenuItem icon="folder-open" label={t("workflow.openModelDirectory")} /></RadixDropdownMenu.Item> : null}
               <RadixDropdownMenu.Item asChild><ActionMenuItem icon="copy" label={t("workflow.copyNode")} onClick={() => taskNodeActions?.duplicateNode(id)} /></RadixDropdownMenu.Item>
-              <RadixDropdownMenu.Item asChild onSelect={() => taskNodeActions?.deleteNode(id)}><ActionMenuItem icon="trash" label={t("workflow.deleteNode")} /></RadixDropdownMenu.Item>
+              <RadixDropdownMenu.Item asChild onSelect={() => taskNodeActions?.deleteNode(id)}><ActionMenuItem className="is-destructive" icon="trash" label={t("workflow.deleteNode")} /></RadixDropdownMenu.Item>
+              {mediaActions?.onToggleAudio ? (
+                <RadixDropdownMenu.Item asChild disabled={mediaActions.audioBusy}>
+                  <ActionMenuItem icon="voice-5-bars, soundwave.svg" label={t(mediaActions.audioEnabled ? "workflow.videoAudioRemove" : "workflow.videoAudioRestore")} onClick={mediaActions.onToggleAudio} />
+                </RadixDropdownMenu.Item>
+              ) : null}
+              {mediaActions ? (
+                <>
+                  <RadixDropdownMenu.Item asChild disabled={mediaActions.saveDisabled}>
+                    <ActionMenuItem icon="folder" label={t("workflow.saveToEagle")} onClick={mediaActions.onSaveToEagle} />
+                  </RadixDropdownMenu.Item>
+                  <RadixDropdownMenu.Item asChild disabled={mediaActions.downloadDisabled}>
+                  <ActionMenuItem icon="download" label={t(mediaActions.downloadLabel)} onClick={mediaActions.onDownload} />
+                  </RadixDropdownMenu.Item>
+                </>
+              ) : null}
             </RadixDropdownMenu.Content>
           </RadixDropdownMenu.Portal>
         </RadixDropdownMenu.Root>
       </div>
       <div className="task-node-card workflow-node-card">{children}</div>
       <Handle type="source" position={Position.Right} className="node-handle">
-        {hasChild ? <span className="node-edge-cap" aria-hidden="true" /> : null}
+        {hasChild || nodeIsRunning ? <span className="node-edge-cap" aria-hidden="true" /> : null}
         <button className="node-connect-button" type="button" aria-label={t("task.connectRight")} onMouseDown={handleConnectButtonMouseDown("right")} onClick={handleConnectButtonClick("right")}><Icon name="plus-lg" size={16} /></button>
       </Handle>
     </div>
   );
 }
 
-function MediaPreview({ data, accept, onVideoMetadata }: { data: ScatterNodeData; accept: "image" | "video"; onVideoMetadata?: (durationMs: number) => void }): ReactElement {
+const audioWaveformLevels = Array.from({ length: 72 }, (_, index) => 0.22 + Math.abs(Math.sin(index * 1.37) * Math.cos(index * 0.43)) * 0.72);
+
+function AudioWaveformPlayer({ attachment, onContextMenu, onDurationChange }: {
+  attachment: Attachment;
+  onContextMenu: (event: ReactMouseEvent<HTMLElement>) => void;
+  onDurationChange?: (durationMs: number) => void;
+}): ReactElement {
+  const { t } = useI18n();
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const [duration, setDuration] = useState(attachment.durationMs ? attachment.durationMs / 1000 : 0);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
+  const progress = duration > 0 ? Math.min(1, currentTime / duration) : 0;
+  const displayDuration = (seconds: number): string => formatElapsedTime(Math.max(0, seconds) * 1000);
+  const handleMetadata = (): void => {
+    const audio = audioRef.current;
+    if (!audio || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
+    setDuration(audio.duration);
+    onDurationChange?.(Math.round(audio.duration * 1000));
+  };
+  const togglePlayback = (): void => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (audio.paused) {
+      void audio.play().then(() => setPlaying(true)).catch(() => setUnavailable(true));
+    } else {
+      audio.pause();
+      setPlaying(false);
+    }
+  };
+
+  return (
+    <div className="workflow-audio-player nodrag nopan" onContextMenu={onContextMenu}>
+      <div className="workflow-audio-heading">
+        <span><Icon name="voice-5-bars, soundwave.svg" size={15} />{attachment.originalName}</span>
+        <small>{duration ? displayDuration(duration) : "--:--"}</small>
+      </div>
+      <div className="workflow-audio-waveform" style={{ "--audio-progress": `${progress * 100}%` } as CSSProperties}>
+        <div className="workflow-audio-bars" aria-hidden="true">
+          {audioWaveformLevels.map((level, index) => <i className={index / audioWaveformLevels.length <= progress ? "is-played" : ""} key={index} style={{ height: `${Math.round(level * 100)}%` }} />)}
+        </div>
+        <input
+          className="workflow-audio-seek"
+          type="range"
+          min={0}
+          max={duration || 0}
+          step={0.01}
+          value={Math.min(currentTime, duration || 0)}
+          aria-label={t("workflow.audioSeek")}
+          disabled={!duration || unavailable}
+          onChange={(event) => {
+            const time = Number(event.currentTarget.value);
+            if (audioRef.current) audioRef.current.currentTime = time;
+            setCurrentTime(time);
+          }}
+        />
+        <span className="workflow-audio-playhead" aria-hidden="true" />
+      </div>
+      <div className="workflow-audio-controls">
+        <span>{displayDuration(currentTime)} <i>/</i> {displayDuration(duration)}</span>
+        <button className="workflow-audio-play-button" type="button" aria-label={t(playing ? "workflow.audioPause" : "workflow.audioPlay")} disabled={unavailable} onClick={togglePlayback}>
+          {playing ? <span className="workflow-audio-pause-glyph" aria-hidden="true" /> : <Icon name="play-1" size={18} />}
+        </button>
+      </div>
+      {unavailable ? <small className="workflow-audio-error">{t("workflow.audioPreviewUnavailable")}</small> : null}
+      <audio
+        ref={audioRef}
+        className="workflow-audio-element"
+        src={attachment.fileUrl}
+        preload="metadata"
+        onLoadedMetadata={handleMetadata}
+        onDurationChange={handleMetadata}
+        onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        onEnded={() => setPlaying(false)}
+        onError={() => setUnavailable(true)}
+      />
+    </div>
+  );
+}
+
+function MediaPreview({ data, accept, nodeId, onVideoMetadata, onAudioMetadata, actionsInNodeMenu = false }: { data: ScatterNodeData; accept: "image" | "video" | "audio" | "visual" | "any"; nodeId?: string; onVideoMetadata?: (durationMs: number) => void; onAudioMetadata?: (durationMs: number) => void; actionsInNodeMenu?: boolean }): ReactElement {
   const { t } = useI18n();
   const attachment = firstMediaAttachment(data, accept);
+  const projectPath = useScatterStore((state) => state.project?.path);
   const [aspectRatio, setAspectRatio] = useState<number | null>(null);
+  const [mediaContextMenu, setMediaContextMenu] = useState<{ left: number; top: number } | null>(null);
+  const [copyFeedback, setCopyFeedback] = useState<"success" | "error" | null>(null);
+  const [downloadFeedback, setDownloadFeedback] = useState<"success" | "error" | null>(null);
+  const [eagleFeedback, setEagleFeedback] = useState<"success" | "error" | null>(null);
+  const [eagleSaveOpen, setEagleSaveOpen] = useState(false);
+  const [videoAudioBusy, setVideoAudioBusy] = useState(false);
+  const [videoAudioFeedback, setVideoAudioFeedback] = useState<"success" | "error" | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement>(null);
+  const copyFeedbackTimerRef = useRef<number | null>(null);
+  const downloadFeedbackTimerRef = useRef<number | null>(null);
+  const eagleFeedbackTimerRef = useRef<number | null>(null);
+  const videoAudioFeedbackTimerRef = useRef<number | null>(null);
   useEffect(() => setAspectRatio(null), [attachment?.id]);
-  if (!attachment) return <div className="workflow-upload-empty"><Icon name="plus-lg" size={22} /><strong>{t(accept === "image" ? "workflow.uploadImage" : "workflow.uploadVideo")}</strong><span>{t("workflow.dropMedia")}</span><small>{t(accept === "image" ? "workflow.onlyImage" : "workflow.onlyVideo")}</small></div>;
+  useEffect(() => {
+    if (!mediaContextMenu) return undefined;
+    const dismiss = (event: PointerEvent): void => {
+      if (contextMenuRef.current?.contains(event.target as Node)) return;
+      setMediaContextMenu(null);
+    };
+    const dismissOnEscape = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") setMediaContextMenu(null);
+    };
+    window.addEventListener("pointerdown", dismiss);
+    window.addEventListener("keydown", dismissOnEscape);
+    return () => {
+      window.removeEventListener("pointerdown", dismiss);
+      window.removeEventListener("keydown", dismissOnEscape);
+    };
+  }, [mediaContextMenu]);
+  useEffect(() => () => {
+    if (copyFeedbackTimerRef.current !== null) window.clearTimeout(copyFeedbackTimerRef.current);
+    if (downloadFeedbackTimerRef.current !== null) window.clearTimeout(downloadFeedbackTimerRef.current);
+    if (eagleFeedbackTimerRef.current !== null) window.clearTimeout(eagleFeedbackTimerRef.current);
+    if (videoAudioFeedbackTimerRef.current !== null) window.clearTimeout(videoAudioFeedbackTimerRef.current);
+  }, []);
+  if (!attachment) return <div className="workflow-upload-empty"><Icon name="plus-lg" size={22} /><strong>{t(accept === "image" ? "workflow.uploadImage" : accept === "video" ? "workflow.uploadVideo" : accept === "audio" ? "workflow.uploadAudio" : "workflow.uploadMedia")}</strong><span>{t("workflow.dropMedia")}</span><small>{t(accept === "visual" ? "workflow.imageVideoOnly" : accept === "any" ? "workflow.imageVideoOrAudio" : accept === "image" ? "workflow.onlyImage" : accept === "audio" ? "workflow.onlyAudio" : "workflow.onlyVideo")}</small></div>;
+  const attachmentKind = mediaKindOfAttachment(attachment);
+  const videoAudioEnabled = data.videoAudioEnabled !== false;
   const frameStyle = aspectRatio ? { aspectRatio: String(aspectRatio) } : undefined;
+  const handleMediaContextMenu = (event: ReactMouseEvent<HTMLElement>): void => {
+    event.preventDefault();
+    event.stopPropagation();
+    setMediaContextMenu({
+      left: Math.max(8, Math.min(event.clientX, window.innerWidth - 216)),
+      top: Math.max(8, Math.min(event.clientY, window.innerHeight - 60))
+    });
+  };
+  const handleCopyImage = async (): Promise<void> => {
+    setMediaContextMenu(null);
+    try {
+      const copied = projectPath
+        ? await window.scatter.copyImageToClipboard(projectPath, attachment.relativePath, attachment.storedPath, attachment.remoteUrl)
+        : false;
+      setCopyFeedback(copied ? "success" : "error");
+    } catch {
+      setCopyFeedback("error");
+    }
+    if (copyFeedbackTimerRef.current !== null) window.clearTimeout(copyFeedbackTimerRef.current);
+    copyFeedbackTimerRef.current = window.setTimeout(() => setCopyFeedback(null), 2200);
+  };
   const setImageRatio = (event: SyntheticEvent<HTMLImageElement>): void => {
     const image = event.currentTarget;
     if (image.naturalWidth && image.naturalHeight) setAspectRatio(image.naturalWidth / image.naturalHeight);
@@ -466,22 +746,215 @@ function MediaPreview({ data, accept, onVideoMetadata }: { data: ScatterNodeData
     if (video.videoWidth && video.videoHeight) setAspectRatio(video.videoWidth / video.videoHeight);
     if (Number.isFinite(video.duration) && video.duration > 0) onVideoMetadata?.(Math.round(video.duration * 1_000));
   };
+  const handleShowMediaInFolder = async (): Promise<void> => {
+    setMediaContextMenu(null);
+    await window.scatter.showInFolder(attachment.storedPath);
+  };
+  const handleOpenRemoteMedia = async (): Promise<void> => {
+    setMediaContextMenu(null);
+    if (attachment.remoteUrl) await window.scatter.openRemoteMediaUrl(attachment.remoteUrl);
+  };
+  const handleSaveToEagle = (): void => {
+    setMediaContextMenu(null);
+    if (projectPath) setEagleSaveOpen(true);
+  };
+  const handleEagleSaved = (): void => {
+    setEagleFeedback("success");
+    if (eagleFeedbackTimerRef.current !== null) window.clearTimeout(eagleFeedbackTimerRef.current);
+    eagleFeedbackTimerRef.current = window.setTimeout(() => setEagleFeedback(null), 2200);
+  };
+  const handleVideoAudioToggle = async (): Promise<void> => {
+    if (!nodeId || videoAudioBusy) return;
+    setVideoAudioBusy(true);
+    setVideoAudioFeedback(null);
+    try {
+      const action = taskNodeActions?.setVideoAudioEnabled;
+      if (!action) throw new Error("video audio toggle unavailable");
+      await action(nodeId, !videoAudioEnabled);
+      setVideoAudioFeedback("success");
+    } catch {
+      setVideoAudioFeedback("error");
+    } finally {
+      setVideoAudioBusy(false);
+      if (videoAudioFeedbackTimerRef.current !== null) window.clearTimeout(videoAudioFeedbackTimerRef.current);
+      videoAudioFeedbackTimerRef.current = window.setTimeout(() => setVideoAudioFeedback(null), 2200);
+    }
+  };
+  const preventMediaFileDrag = (event: DragEvent<HTMLDivElement>): void => {
+    event.preventDefault();
+  };
   return (
     <div className="workflow-media-preview">
-      <div className={`workflow-media-frame ${aspectRatio ? "has-ratio" : "is-loading"}`} style={frameStyle}>
-        {accept === "video" ? <video key={attachment.id} className="nodrag nopan" controls preload="metadata" playsInline onLoadedMetadata={setVideoRatio}><source src={attachment.fileUrl} type={attachment.mime} /></video> : <img key={attachment.id} src={attachment.fileUrl} alt={attachment.originalName} onLoad={setImageRatio} />}
+      <div className={`workflow-media-frame ${attachmentKind === "audio" ? "workflow-audio-frame" : aspectRatio ? "has-ratio" : "is-loading"}`} style={attachmentKind === "audio" ? undefined : frameStyle} draggable={false} onDragStart={preventMediaFileDrag}>
+        {attachmentKind === "video" ? <video key={attachment.id} className="nodrag nopan" draggable={false} controls controlsList="nodownload" preload="metadata" playsInline onLoadedMetadata={setVideoRatio} onContextMenu={handleMediaContextMenu}><source src={attachment.fileUrl} type={attachment.mime} /></video> : attachmentKind === "audio" ? <AudioWaveformPlayer key={attachment.id} attachment={attachment} onContextMenu={handleMediaContextMenu} onDurationChange={onAudioMetadata} /> : <img key={attachment.id} draggable={false} src={attachment.fileUrl} alt={attachment.originalName} onLoad={setImageRatio} onContextMenu={handleMediaContextMenu} />}
       </div>
-      <div className="workflow-media-meta"><span>{attachment.originalName}</span></div>
+      <div className={`workflow-media-meta ${attachmentKind === "audio" ? "is-audio" : ""}`}>
+        {attachmentKind !== "audio" ? <span title={attachment.originalName}>{attachment.originalName}</span> : null}
+        {!actionsInNodeMenu ? <button
+          className="workflow-media-save-eagle nodrag"
+          type="button"
+          disabled={!projectPath}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => { event.stopPropagation(); void handleSaveToEagle(); }}
+        >
+          {t("workflow.saveToEagle")}
+        </button> : null}
+        {!actionsInNodeMenu && (attachmentKind === "video" || attachmentKind === "audio" || attachment.remoteUrl) ? (
+          <IconButton
+            className="workflow-media-download nodrag"
+            filled={false}
+            icon="download"
+            size="sm"
+            aria-label={t("workflow.downloadMedia")}
+            title={t("workflow.downloadMedia")}
+            disabled={!projectPath}
+            onClick={async () => {
+              if (!projectPath) return;
+              try {
+                const saved = await window.scatter.exportProjectAttachment(projectPath, attachment.relativePath, attachment.originalName, attachment.remoteUrl, attachment.storedPath, attachment.externalPath);
+                if (!saved) return;
+                setDownloadFeedback("success");
+              } catch {
+                setDownloadFeedback("error");
+              }
+              if (downloadFeedbackTimerRef.current !== null) window.clearTimeout(downloadFeedbackTimerRef.current);
+              downloadFeedbackTimerRef.current = window.setTimeout(() => setDownloadFeedback(null), 2200);
+            }}
+          />
+        ) : null}
+      </div>
+      {!actionsInNodeMenu && attachmentKind === "video" && nodeId ? (
+        <div className="workflow-video-audio-control nodrag" aria-busy={videoAudioBusy}>
+          <span>{t("workflow.videoAudioTrack")}</span>
+          <button
+            type="button"
+            role="switch"
+            className="workflow-video-audio-switch"
+            data-state={videoAudioEnabled ? "checked" : "unchecked"}
+            aria-checked={videoAudioEnabled}
+            aria-label={t("workflow.videoAudioTrack")}
+            disabled={videoAudioBusy}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={(event) => { event.stopPropagation(); void handleVideoAudioToggle(); }}
+          >
+            <span className="workflow-video-audio-switch-thumb" />
+          </button>
+          <small>{t(videoAudioBusy ? "workflow.videoAudioProcessing" : videoAudioEnabled ? "workflow.videoAudioOn" : "workflow.videoAudioOff")}</small>
+        </div>
+      ) : null}
+      {mediaContextMenu ? createPortal(
+        <div
+          ref={contextMenuRef}
+          className="dropdown-content workflow-media-context-menu"
+          role="menu"
+          style={{ left: mediaContextMenu.left, top: mediaContextMenu.top }}
+          onPointerDown={(event) => event.stopPropagation()}
+          onContextMenu={(event) => event.preventDefault()}
+        >
+          {attachmentKind === "image" ? <ActionMenuItem icon="copy" label={t("workflow.copyImage")} role="menuitem" onClick={() => void handleCopyImage()} /> : null}
+          {!actionsInNodeMenu ? <ActionMenuItem icon="download" label={t("workflow.saveToEagle")} role="menuitem" onClick={() => void handleSaveToEagle()} /> : null}
+          {attachment.remoteUrl ? <ActionMenuItem icon="external-link" label={t("workflow.openGeneratedLink")} role="menuitem" onClick={() => void handleOpenRemoteMedia()} /> : attachmentKind === "video" || attachmentKind === "audio" ? <ActionMenuItem icon="folder-open" label={t("workflow.showInFolder")} role="menuitem" onClick={() => void handleShowMediaInFolder()} /> : null}
+        </div>,
+        document.body
+      ) : null}
+      {copyFeedback ? <ToastViewport><Toast tone={copyFeedback === "success" ? "positive" : "negative"} message={t(copyFeedback === "success" ? "workflow.imageCopied" : "workflow.imageCopyFailed")} onClose={() => setCopyFeedback(null)} /></ToastViewport> : null}
+      {downloadFeedback ? <ToastViewport><Toast tone={downloadFeedback === "success" ? "positive" : "negative"} message={t(downloadFeedback === "success" ? "workflow.mediaSaved" : "workflow.mediaSaveFailed")} onClose={() => setDownloadFeedback(null)} /></ToastViewport> : null}
+      {eagleFeedback ? <ToastViewport><Toast tone={eagleFeedback === "success" ? "positive" : "negative"} message={t(eagleFeedback === "success" ? "workflow.eagleSaved" : "workflow.eagleSaveFailed")} onClose={() => setEagleFeedback(null)} /></ToastViewport> : null}
+      {eagleSaveOpen && projectPath ? <EagleSaveDialog attachment={attachment} projectPath={projectPath} onClose={() => setEagleSaveOpen(false)} onSaved={handleEagleSaved} /> : null}
+      {videoAudioFeedback ? <ToastViewport><Toast tone={videoAudioFeedback === "success" ? "positive" : "negative"} message={t(videoAudioFeedback === "success" ? videoAudioEnabled ? "workflow.videoAudioOn" : "workflow.videoAudioOff" : "workflow.videoAudioToggleFailed")} onClose={() => setVideoAudioFeedback(null)} /></ToastViewport> : null}
     </div>
   );
 }
 
 function MediaNode({ id, data, selected }: Props): ReactElement {
   const { t } = useI18n();
-  const inputRef = useRef<HTMLInputElement>(null);
-  const replaceOnNextPickRef = useRef(false);
-  const kind = mediaAccept(data.nodeKind || "video-reference");
+  const projectPath = useScatterStore((state) => state.project?.path);
+  const connectedSources = useConnectedSourceNodes(id, false);
+  const isDepthConversionOutput = connectedSources.some((node) => node.data.nodeKind === "depth-conversion");
+  const acceptedKind = mediaAccept(data.nodeKind || "media-reference");
+  const attachmentKind = data.attachments.map(mediaKindOfAttachment).find((kind) => kind !== null) || undefined;
+  const kind: "image" | "video" | "audio" | "any" = acceptedKind === "visual" ? data.mediaKind || attachmentKind || "any" : acceptedKind;
   const attachment = firstMediaAttachment(data, kind);
+  const menuAttachment = attachment || data.attachments.find((item) => mediaKindOfAttachment(item) === "video") || null;
+  const nodeHasVideo = data.attachments.some((item) => mediaKindOfAttachment(item) === "video");
+  const [eagleSaveOpen, setEagleSaveOpen] = useState(false);
+  const [eagleFeedback, setEagleFeedback] = useState<"success" | "error" | null>(null);
+  const [downloadFeedback, setDownloadFeedback] = useState<"success" | "error" | null>(null);
+  const [videoAudioBusy, setVideoAudioBusy] = useState(false);
+  const [videoAudioFeedback, setVideoAudioFeedback] = useState<"success" | "error" | null>(null);
+  const mediaFeedbackTimerRef = useRef<number | null>(null);
+  const audioFeedbackTimerRef = useRef<number | null>(null);
+  const videoAudioEnabled = data.videoAudioEnabled !== false;
+  useEffect(() => () => {
+    if (mediaFeedbackTimerRef.current !== null) window.clearTimeout(mediaFeedbackTimerRef.current);
+    if (audioFeedbackTimerRef.current !== null) window.clearTimeout(audioFeedbackTimerRef.current);
+  }, []);
+  const showMediaFeedback = (kind: "eagle" | "download", value: "success" | "error"): void => {
+    if (kind === "eagle") setEagleFeedback(value);
+    else setDownloadFeedback(value);
+    if (mediaFeedbackTimerRef.current !== null) window.clearTimeout(mediaFeedbackTimerRef.current);
+    mediaFeedbackTimerRef.current = window.setTimeout(() => {
+      setEagleFeedback(null);
+      setDownloadFeedback(null);
+    }, 2200);
+  };
+  const handleSaveToEagle = (): void => {
+    if (projectPath && menuAttachment) setEagleSaveOpen(true);
+  };
+  const handleEagleSaved = (): void => showMediaFeedback("eagle", "success");
+  const handleDownload = async (): Promise<void> => {
+    if (!projectPath || !menuAttachment) return;
+    try {
+      const saved = await window.scatter.exportProjectAttachment(projectPath, menuAttachment.relativePath, menuAttachment.originalName, menuAttachment.remoteUrl, menuAttachment.storedPath, menuAttachment.externalPath);
+      if (saved) showMediaFeedback("download", "success");
+    } catch {
+      showMediaFeedback("download", "error");
+    }
+  };
+  const handleToggleVideoAudio = async (): Promise<void> => {
+    if (videoAudioBusy) return;
+    setVideoAudioBusy(true);
+    setVideoAudioFeedback(null);
+    try {
+      const action = taskNodeActions?.setVideoAudioEnabled;
+      if (!action) throw new Error("video audio toggle unavailable");
+      await action(id, !videoAudioEnabled);
+      setVideoAudioFeedback("success");
+    } catch {
+      setVideoAudioFeedback("error");
+    } finally {
+      setVideoAudioBusy(false);
+      if (audioFeedbackTimerRef.current !== null) window.clearTimeout(audioFeedbackTimerRef.current);
+      audioFeedbackTimerRef.current = window.setTimeout(() => setVideoAudioFeedback(null), 2200);
+    }
+  };
+  const mediaActions: MediaNodeMenuActions | undefined = menuAttachment ? {
+    onSaveToEagle: handleSaveToEagle,
+    onDownload: () => void handleDownload(),
+    ...(nodeHasVideo ? {
+      onToggleAudio: () => void handleToggleVideoAudio(),
+      audioEnabled: videoAudioEnabled,
+      audioBusy: videoAudioBusy
+    } : {}),
+    downloadLabel: nodeHasVideo ? "workflow.downloadVideo" : "workflow.downloadMedia",
+    saveDisabled: !projectPath,
+    downloadDisabled: !projectPath
+  } : undefined;
+  const isTarget = useScatterStore((state) => {
+    const node = { id, data };
+    if (!isMediaNode(node)) return false;
+    if (data.mediaRole === "target") return true;
+    if (data.mediaRole === "reference") return false;
+    const mediaKind = mediaKindOf(node);
+    if (!mediaKind || mediaKind === "audio") return false;
+    if (isLegacyTargetMediaTitle(data.title, mediaKind)) return true;
+    return mediaKind === "video" && state.edges.some((edge) => {
+      if (edge.source !== id || edge.targetHandle) return false;
+      const target = state.nodes.find((item) => item.id === edge.target);
+      return target?.data.nodeKind === "replication-analysis" || target?.data.nodeKind === "replication-comparison";
+    });
+  });
+  const legacyTargetTitle = (kind === "image" || kind === "video") && isLegacyTargetMediaTitle(data.title, kind);
   const rememberVideoDuration = (durationMs: number): void => {
     const currentAttachment = data.attachments.find((item) => item.id === attachment?.id);
     if (!currentAttachment || currentAttachment.kind !== "video" || currentAttachment.durationMs === durationMs) return;
@@ -489,32 +962,103 @@ function MediaNode({ id, data, selected }: Props): ReactElement {
       attachments: data.attachments.map((item) => item.id === currentAttachment.id ? { ...item, durationMs } : item)
     });
   };
-  const handleFiles = (files: FileList | File[], source: "upload" | "drop", replace = false): void => {
-    const filtered = filterMediaFiles(files, kind);
+  const rememberAudioDuration = (durationMs: number): void => {
+    const currentAttachment = data.attachments.find((item) => item.id === attachment?.id);
+    if (!currentAttachment || mediaKindOfAttachment(currentAttachment) !== "audio" || currentAttachment.durationMs === durationMs) return;
+    taskNodeActions?.updateNodeData(id, {
+      attachments: data.attachments.map((item) => item.id === currentAttachment.id ? { ...item, durationMs } : item)
+    });
+  };
+  const handleFiles = (files: FileList | File[], source: "drop"): void => {
+    const filtered = filterMediaFiles(files, acceptedKind).slice(0, 1);
     if (!filtered.length) return;
-    void (replace ? taskNodeActions?.replaceFilesForNode(id, filtered, source, kind) : taskNodeActions?.addFilesToNode(id, filtered, source, kind));
+    void taskNodeActions?.replaceFilesForNode(id, filtered, source, acceptedKind);
   };
   const onDrop = (event: DragEvent<HTMLDivElement>): void => {
     event.preventDefault();
-    handleFiles(event.dataTransfer.files, "drop", Boolean(attachment));
-  };
-  const onChange = (event: ChangeEvent<HTMLInputElement>): void => {
-    if (event.currentTarget.files) handleFiles(event.currentTarget.files, "upload", replaceOnNextPickRef.current);
-    replaceOnNextPickRef.current = false;
-    event.currentTarget.value = "";
-  };
-  const openPicker = (replace: boolean): void => {
-    replaceOnNextPickRef.current = replace;
-    inputRef.current?.click();
+    event.stopPropagation();
+    handleFiles(event.dataTransfer.files, "drop");
   };
   return (
-    <NodeShell id={id} data={data} selected={selected} icon={kind === "image" ? "image-square, picture, library.svg" : "video"}>
-      <input ref={inputRef} className="workflow-file-input" type="file" accept={mediaAcceptMime(kind)} onChange={onChange} />
-      <div className="workflow-upload-zone nodrag" onClick={() => { if (!attachment) openPicker(false); }} onDragOver={(event) => event.preventDefault()} onDrop={onDrop}>
-        <MediaPreview data={data} accept={kind} onVideoMetadata={kind === "video" ? rememberVideoDuration : undefined} />
+    <NodeShell
+      id={id}
+      data={data}
+      selected={selected}
+      mediaActions={mediaActions}
+      icon={kind === "image" ? "image-square, picture, library.svg" : kind === "video" ? "video" : kind === "audio" ? "voice-5-bars, soundwave.svg" : "image-square"}
+      displayTitle={isTarget || legacyTargetTitle ? t(kind === "image" ? "workflow.imageNode" : kind === "video" ? "workflow.videoNode" : "workflow.audioNode") : undefined}
+    >
+      <div className="workflow-upload-zone nodrag" onClick={() => { if (!attachment) taskNodeActions?.openMediaPickerForNode?.(id); }} onDragOver={(event) => event.preventDefault()} onDrop={onDrop}>
+        <MediaPreview data={data} accept={kind === "any" ? acceptedKind : kind} nodeId={kind === "video" && !isDepthConversionOutput ? id : undefined} onVideoMetadata={kind === "video" ? rememberVideoDuration : undefined} onAudioMetadata={kind === "audio" ? rememberAudioDuration : undefined} actionsInNodeMenu={Boolean(attachment)} />
       </div>
-      {attachment ? <button className="workflow-replace-button nodrag" type="button" onClick={() => openPicker(true)}>{t("workflow.replaceMedia")}</button> : null}
+      {attachment ? <button className="workflow-replace-button nodrag" type="button" onClick={() => taskNodeActions?.openMediaPickerForNode?.(id)}>{t("workflow.replaceMedia")}</button> : null}
+      {eagleSaveOpen && projectPath && menuAttachment ? <EagleSaveDialog attachment={menuAttachment} projectPath={projectPath} onClose={() => setEagleSaveOpen(false)} onSaved={handleEagleSaved} /> : null}
+      {downloadFeedback ? <ToastViewport><Toast tone={downloadFeedback === "success" ? "positive" : "negative"} message={t(downloadFeedback === "success" ? "workflow.mediaSaved" : "workflow.mediaSaveFailed")} onClose={() => setDownloadFeedback(null)} /></ToastViewport> : null}
+      {eagleFeedback ? <ToastViewport><Toast tone={eagleFeedback === "success" ? "positive" : "negative"} message={t(eagleFeedback === "success" ? "workflow.eagleSaved" : "workflow.eagleSaveFailed")} onClose={() => setEagleFeedback(null)} /></ToastViewport> : null}
+      {videoAudioFeedback ? <ToastViewport><Toast tone={videoAudioFeedback === "success" ? "positive" : "negative"} message={t(videoAudioFeedback === "success" ? videoAudioEnabled ? "workflow.videoAudioOn" : "workflow.videoAudioOff" : "workflow.videoAudioToggleFailed")} onClose={() => setVideoAudioFeedback(null)} /></ToastViewport> : null}
     </NodeShell>
+  );
+}
+
+function AudioReferenceNode({ id, data, selected }: Props): ReactElement {
+  const { t } = useI18n();
+  const attachment = firstMediaAttachment(data, "audio");
+  const rememberDuration = (durationMs: number): void => {
+    const current = data.attachments.find((item) => item.id === attachment?.id);
+    if (!current || current.durationMs === durationMs) return;
+    taskNodeActions?.updateNodeData(id, {
+      attachments: data.attachments.map((item) => item.id === current.id ? { ...item, durationMs } : item)
+    });
+  };
+  const handleFiles = (files: FileList | File[], source: "drop"): void => {
+    const filtered = filterMediaFiles(files, "audio").slice(0, 1);
+    if (!filtered.length) return;
+    void taskNodeActions?.replaceFilesForNode(id, filtered, source, "audio");
+  };
+  return (
+    <NodeShell id={id} data={data} selected={selected} icon="voice-5-bars, soundwave.svg" displayTitle={t("workflow.audioNode")}>
+      <div className={`workflow-audio-node-zone nodrag ${attachment ? "has-audio" : "is-empty"}`} onDragOver={(event) => event.preventDefault()} onDrop={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        handleFiles(event.dataTransfer.files, "drop");
+      }}>
+        {attachment ? <MediaPreview data={data} accept="audio" onAudioMetadata={rememberDuration} /> : (
+          <button className="workflow-audio-empty" type="button" onClick={() => taskNodeActions?.openMediaPickerForNode?.(id)}>
+            <span className="workflow-audio-empty-upload"><Icon name="voice-5-bars, soundwave.svg" size={20} /><strong>{t("picker.uploadLocal")}</strong></span>
+            <span className="workflow-audio-empty-suggestions">
+              <small>{t("workflow.audioTryLabel")}</small>
+              <span><Icon name="voice-5-bars, soundwave.svg" size={14} />{t("workflow.audioTrySoundEffect")}</span>
+              <span><Icon name="microphone" size={14} />{t("workflow.audioTryVoiceover")}</span>
+              <span><Icon name="music" size={14} />{t("workflow.audioTryBackgroundMusic")}</span>
+            </span>
+          </button>
+        )}
+      </div>
+      {attachment ? <button className="workflow-replace-button nodrag" type="button" onClick={() => taskNodeActions?.openMediaPickerForNode?.(id)}>{t("workflow.replaceMedia")}</button> : null}
+    </NodeShell>
+  );
+}
+
+function ConnectedMediaCard({ attachment, label, className = "" }: { attachment?: Attachment; label: string; className?: string }): ReactElement {
+  const { t } = useI18n();
+  return attachment ? (
+    <div className={`video-frame-extract-source workflow-node-media-input-card ${className}`.trim()}>
+      <div className="video-frame-extract-preview workflow-node-media-input-preview">
+        {attachment.kind === "image"
+          ? <img src={attachment.fileUrl} alt={attachment.originalName} />
+          : attachment.kind === "audio"
+            ? <Icon name="voice-5-bars, soundwave.svg" size={24} />
+            : <><video src={attachment.fileUrl} muted playsInline preload="metadata" /><span aria-hidden="true"><Icon name="play-1" size={12} /></span></>}
+      </div>
+      <span className="video-frame-extract-copy">
+        <strong>{label}</strong>
+        <small title={attachment.originalName}>{attachment.originalName}{attachment.durationMs ? ` · ${formatElapsedTime(attachment.durationMs)}` : ""}</small>
+      </span>
+    </div>
+  ) : (
+    <div className={`video-frame-extract-empty workflow-node-input-empty ${className}`.trim()}>
+      <span>{t("workflow.frameExtractUnconnected")}</span>
+    </div>
   );
 }
 
@@ -537,272 +1081,287 @@ function ReferenceBindingNode({ id, data, selected }: Props): ReactElement {
   );
 }
 
-type DepthSettingOption = { value: string; label: string; disabled?: boolean };
-
-function DepthSettingSelect({ label, value, onChange, options }: { label: string; value: string; onChange: (value: string) => void; options: DepthSettingOption[] }): ReactElement {
-  const selectedOption = options.find((option) => option.value === value) || options[0];
-  const [menuOpen, setMenuOpen] = useState(false);
-  const pickerRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!menuOpen) return;
-
-    const handlePointerDown = (event: PointerEvent): void => {
-      if (event.target instanceof Node && pickerRef.current?.contains(event.target)) return;
-      setMenuOpen(false);
-    };
-    const handleKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") setMenuOpen(false);
-    };
-
-    document.addEventListener("pointerdown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [menuOpen]);
-
-  return (
-    <div className="workflow-depth-select-row" role="group" aria-label={label}>
-      <span className="workflow-depth-select-label">{label}</span>
-      <div ref={pickerRef} className="workflow-depth-select-picker">
-        <DropdownTrigger
-          className="workflow-depth-select-control nodrag"
-          label={selectedOption?.label || value}
-          aria-label={`${label}: ${selectedOption?.label || value}`}
-          aria-haspopup="menu"
-          aria-expanded={menuOpen}
-          onClick={() => setMenuOpen((open) => !open)}
-        />
-        {menuOpen ? (
-          <DropdownMenu className="workflow-depth-select-menu nodrag nopan nowheel" role="menu" aria-label={label}>
-            {options.map((option) => (
-              <DropdownMenuItem
-                key={option.value}
-                label={option.label}
-                selected={option.value === value}
-                disabled={option.disabled}
-                className="workflow-depth-select-option nodrag nopan nowheel"
-                role="menuitemradio"
-                aria-checked={option.value === value}
-                onClick={() => {
-                  onChange(option.value);
-                  setMenuOpen(false);
-                }}
-              />
-            ))}
-          </DropdownMenu>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
 function DepthConversionNode({ id, data, selected }: Props): ReactElement {
   const { t } = useI18n();
   const project = useScatterStore((state) => state.project);
-  const [modelNoticeVisible, setModelNoticeVisible] = useState(false);
-  const modelNoticeTimerRef = useRef<number | null>(null);
+  const source = useConnectedSourceNodes(id, false)[0];
+  const input = source?.data.attachments.find((attachment) => attachment.kind === "image" || attachment.kind === "video");
   const status = data.depthStatus === "completed" ? t("workflow.depthReady") : data.depthStatus === "preparing" ? t("workflow.depthPreparingModel", { progress: data.depthProgress || 0 }) : data.depthStatus === "cpu-fallback" ? t("workflow.depthCpuFallback") : data.depthStatus === "converting" ? t("workflow.depthConverting", { progress: data.depthProgress || 0 }) : data.depthStatus === "error" ? t("workflow.depthFailed") : undefined;
-  const dismissModelNotice = (): void => {
-    if (modelNoticeTimerRef.current !== null) {
-      window.clearTimeout(modelNoticeTimerRef.current);
-      modelNoticeTimerRef.current = null;
-    }
-    setModelNoticeVisible(false);
-  };
-  const handleModelChange = (value: string): void => {
-    if ((data.depthModel || "small") === value) return;
-    taskNodeActions?.updateNodeData(id, { depthModel: value as "small" | "base" | "large" });
-    if (modelNoticeTimerRef.current !== null) window.clearTimeout(modelNoticeTimerRef.current);
-    setModelNoticeVisible(true);
-    modelNoticeTimerRef.current = window.setTimeout(() => {
-      modelNoticeTimerRef.current = null;
-      setModelNoticeVisible(false);
-    }, 7000);
-  };
-  useEffect(() => () => {
-    if (modelNoticeTimerRef.current !== null) window.clearTimeout(modelNoticeTimerRef.current);
-  }, []);
   const openModelDirectory = async (): Promise<void> => {
     if (!project) return;
     const modelStatus = await window.scatter.getDepthModelStatus(project.path, data.depthModel || "small");
     await window.scatter.showInFolder(modelStatus.directory);
   };
   return (
-    <>
-    <NodeShell id={id} data={data} selected={selected} icon="video" status={status} onRun={() => void taskNodeActions?.runDepthConversion?.(id)} runDisabled={data.depthStatus === "converting"} onOpenModelDirectory={openModelDirectory}>
-      <div className="workflow-depth-settings nodrag">
-        <div className="workflow-depth-control-list">
-          <DepthSettingSelect label={t("workflow.processingMode")} value={data.depthProcessingMode || "quality"} onChange={(value) => taskNodeActions?.updateNodeData(id, { depthProcessingMode: value as "quality" | "speed" })} options={[
-            { value: "quality", label: t("workflow.qualityFirst") },
-            { value: "speed", label: t("workflow.speedFirst") }
-          ]} />
-          <DepthSettingSelect label={t("workflow.model")} value={data.depthModel || "small"} onChange={handleModelChange} options={[
-            { value: "small", label: t("workflow.modelSmallShort") },
-            { value: "base", label: t("workflow.modelBaseShort") },
-            { value: "large", label: t("workflow.modelLargeShort") }
-          ]} />
-          <DepthSettingSelect label={t("workflow.resolution")} value={data.depthResolution || "original"} onChange={(value) => taskNodeActions?.updateNodeData(id, { depthResolution: value as "original" | "480p" | "720p" | "1080p" })} options={[
-            { value: "original", label: t("workflow.followInput") },
-            { value: "480p", label: "480p" },
-            { value: "720p", label: "720p" },
-            { value: "1080p", label: "1080p" }
-          ]} />
-          <label className="workflow-depth-smoothing">
-            <span>{t("workflow.temporalSmoothing")}</span>
-            <input type="range" min="0" max="100" aria-label={t("workflow.temporalSmoothing")} value={data.temporalSmoothing ?? 60} style={{ background: `linear-gradient(to right, var(--color-primary) ${data.temporalSmoothing ?? 60}%, var(--color-primary-subtle) ${data.temporalSmoothing ?? 60}%)` }} onChange={(event) => taskNodeActions?.updateNodeData(id, { temporalSmoothing: Number(event.currentTarget.value) })} />
-            <span className="workflow-depth-smoothing-value">{data.temporalSmoothing ?? 60}%</span>
-          </label>
-          <small className="workflow-node-intro">{t("workflow.smoothingParityNote")}</small>
-        </div>
-        <div className="workflow-depth-divider" />
-        <div className="workflow-depth-toggle-list">
-          <Switch label={t("workflow.invert")} checked={Boolean(data.invertDepth)} onCheckedChange={(checked) => taskNodeActions?.updateNodeData(id, { invertDepth: checked })} />
-          <Switch label={t("workflow.preserveAudio")} checked={Boolean(data.preserveAudio)} onCheckedChange={(checked) => taskNodeActions?.updateNodeData(id, { preserveAudio: checked })} />
-        </div>
+    <NodeShell id={id} data={data} selected={selected} icon={input?.kind === "image" ? "image-square" : "video"} status={status} isRunning={data.depthStatus === "preparing" || data.depthStatus === "converting" || data.depthStatus === "cpu-fallback"} onRun={() => void taskNodeActions?.runDepthConversion?.(id)} runDisabled={!input || data.depthStatus === "converting" || data.depthStatus === "preparing" || data.depthStatus === "cpu-fallback"} onOpenModelDirectory={openModelDirectory}>
+      <div className="workflow-node-standard-content nodrag">
+        {input ? <ConnectedMediaCard attachment={input} label={t(input.kind === "image" ? "workflow.imageNode" : "workflow.videoNode")} /> : (
+          <div className="video-frame-extract-empty workflow-node-input-empty"><span>{t("workflow.depthInputHint")}</span></div>
+        )}
+        <section className="video-processing-section workflow-node-standard-section">
+          <div className="video-processing-section-heading"><strong>{t("workflow.processingMode")}</strong></div>
+          <div className="node-parameter-preview">
+            <span>{data.depthProcessingMode === "speed" ? t("workflow.speedFirst") : t("workflow.qualityFirst")}</span>
+            <span>{t("workflow.model")}: {data.depthModel || "small"} · {data.depthResolution || "original"}</span>
+          </div>
+        </section>
+        {data.depthError ? <p className="workflow-error" role="alert">{data.depthError}</p> : null}
       </div>
-      {data.depthError ? <p className="workflow-error" role="alert">{data.depthError}</p> : null}
     </NodeShell>
-    {modelNoticeVisible ? <ToastViewport><Toast className="workflow-depth-model-toast" message={t("workflow.modelDownloadOnDemand")} onClose={dismissModelNotice} /></ToastViewport> : null}
-    </>
   );
 }
 
-const pixverseParameterLabelKeys = {
-  quality: "workflow.pixverseQuality",
-  aspect_ratio: "workflow.pixverseAspectRatio",
-  duration: "workflow.pixverseDuration",
-  audio: "workflow.pixverseAudio",
-  multi_shot: "workflow.pixverseMultiShot",
-  off_peak: "workflow.pixverseOffPeak",
-  detail_level: "workflow.pixverseDetailLevel",
-  task_type: "workflow.pixverseTaskType",
-  count: "workflow.pixverseCount",
-  seed: "workflow.pixverseSeed"
-} as const;
-
-function parameterValueFromString(value: string, options: PixverseCapabilityValue[]): PixverseCapabilityValue {
-  return options.find((option) => String(option) === value) ?? value;
-}
-
-function defaultPixverseSettings(capabilities: PixverseCreateCapabilities | null, modelId: string): Record<string, PixverseCapabilityValue> {
-  if (!capabilities) return {};
-  const model = capabilities.models.find((item) => item.id === modelId);
-  const merged = { ...capabilities.parameters, ...(model?.parameters || {}) };
-  return Object.fromEntries(Object.entries(merged)
-    .filter(([key, spec]) => spec.supported !== false && !["prompt", "model", "image", "images", "videos", "audios", "wait", "timeout", "json", "idempotency_key"].includes(key) && spec.default !== undefined)
-    .map(([key, spec]) => [key, spec.default!]));
-}
-
-interface PixverseReferenceRowProps {
-  mediaNode: ScatterNode;
-  assignment: TaskReferenceAssignment;
-  canMoveUp: boolean;
-  canMoveDown: boolean;
-  onAliasChange: (alias: string) => void;
-  onPurposeChange: (purpose: string) => void;
-  onRoleChange: (analysisOnly: boolean) => void;
-  onMove: (direction: -1 | 1) => void;
-  onUnlink: () => void;
-  onInsert: (alias: string) => void;
-}
-
-function PixverseReferenceRow({ mediaNode, assignment, canMoveUp, canMoveDown, onAliasChange, onPurposeChange, onRoleChange, onMove, onUnlink, onInsert }: PixverseReferenceRowProps): ReactElement {
+function VideoFrameExtractionNode({ id, data, selected }: Props): ReactElement {
   const { t } = useI18n();
-  const [aliasDraft, setAliasDraft] = useState(assignment.alias);
-  const [purposeDraft, setPurposeDraft] = useState(assignment.purpose);
-  const attachmentNames = mediaNode.data.attachments.map((attachment) => attachment.originalName).filter(Boolean);
-  const title = attachmentNames.length ? attachmentNames.join(" · ") : mediaNode.data.title;
+  const source = useConnectedSourceNodes(id, false)[0];
+  const video = source?.data.attachments.find((attachment) => attachment.kind === "video");
+  const isRunning = data.videoFrameExtractionStatus === "extracting";
+  const status = data.videoFrameExtractionStatus === "extracting" ? t("workflow.frameExtracting")
+    : data.videoFrameExtractionStatus === "completed" ? t("workflow.frameExtractReady")
+      : data.videoFrameExtractionStatus === "error" ? t("workflow.frameExtractFailed") : undefined;
+  return (
+    <NodeShell
+      id={id}
+      data={data}
+      selected={selected}
+      icon="image-square"
+      status={status}
+      isRunning={isRunning}
+      onRun={() => void taskNodeActions?.runVideoFrameExtraction?.(id)}
+      runDisabled={!video || data.videoFrameExtractionStatus === "extracting"}
+      runLabel={t("workflow.frameExtractRun")}
+    >
+      <div className="video-frame-extract-content nodrag">
+        {video ? (
+          <ConnectedMediaCard attachment={video} label={t("workflow.frameExtractDrivingVideo")} />
+        ) : (
+          <div className="video-frame-extract-empty">
+            <span>{t("workflow.frameExtractUnconnected")}</span>
+            <button type="button" className="video-frame-extract-connect" onClick={() => taskNodeActions?.createVideoInputForFrameExtraction(id)}>
+              <Icon name="plus-lg" size={14} />{t("workflow.frameExtractConnectVideo")}
+            </button>
+          </div>
+        )}
+        {data.videoFrameExtractionError ? <p className="workflow-error" role="alert">{data.videoFrameExtractionError}</p> : null}
+      </div>
+    </NodeShell>
+  );
+}
 
-  useEffect(() => setAliasDraft(assignment.alias), [assignment.alias]);
-  useEffect(() => setPurposeDraft(assignment.purpose), [assignment.purpose]);
+function AudioExtractionNode({ id, data, selected }: Props): ReactElement {
+  const { t } = useI18n();
+  const source = useConnectedSourceNodes(id, false)[0];
+  const video = source?.data.attachments.find((attachment) => attachment.kind === "video");
+  const isRunning = data.audioExtractionStatus === "extracting";
+  const status = isRunning ? t("workflow.audioExtracting")
+    : data.audioExtractionStatus === "completed" ? t("workflow.audioExtractReady")
+      : data.audioExtractionStatus === "error" ? t("workflow.audioExtractFailed") : undefined;
+  return (
+    <NodeShell
+      id={id}
+      data={data}
+      selected={selected}
+      icon="voice-5-bars, soundwave.svg"
+      status={status}
+      isRunning={isRunning}
+      onRun={() => void taskNodeActions?.runAudioExtraction?.(id)}
+      runDisabled={!video || isRunning}
+      runLabel={t("workflow.audioExtractRun")}
+    >
+      <div className="video-frame-extract-content nodrag">
+        {video ? <ConnectedMediaCard attachment={video} label={t("workflow.audioExtractInputVideo")} /> : (
+          <div className="video-frame-extract-empty">
+            <span>{t("workflow.audioExtractMissingVideo")}</span>
+            <button type="button" className="video-frame-extract-connect" onClick={() => taskNodeActions?.createVideoInputForFrameExtraction(id)}>
+              <Icon name="plus-lg" size={14} />{t("workflow.frameExtractConnectVideo")}
+            </button>
+          </div>
+        )}
+        <p className="workflow-node-intro">{t("workflow.audioExtractDescription")}</p>
+        {data.audioExtractionError ? <p className="workflow-error" role="alert">{data.audioExtractionError}</p> : null}
+      </div>
+    </NodeShell>
+  );
+}
+
+function VideoProcessingNode({ id, data, selected }: Props): ReactElement {
+  const { t } = useI18n();
+  const source = useConnectedSourceNodes(id, false)[0];
+  const video = source?.data.attachments.find((attachment) => attachment.kind === "video");
+  const outputVideo = data.videoProcessingOutputVideo !== false;
+  const outputCover = data.videoProcessingOutputCover !== false;
+  const compressCover = data.videoProcessingCompressCover !== false;
+  const isProcessing = data.videoProcessingStatus === "processing";
+  const status = isProcessing ? t("workflow.videoProcessingRunning")
+    : data.videoProcessingStatus === "completed" ? t("workflow.videoProcessingReady")
+      : data.videoProcessingStatus === "error" ? t("workflow.videoProcessingFailed") : undefined;
+  const update = (patch: Partial<ScatterNodeData>): void => taskNodeActions?.updateNodeData(id, patch);
+  const selectedSize = `${data.videoProcessingWidth || 900}x${data.videoProcessingHeight || 1600}`;
 
   return (
-    <div className="workflow-pixverse-reference-item">
-      <div className="workflow-pixverse-reference-heading">
-        <Icon name={assignment.kind === "image" ? "image-square, picture, library.svg" : "video"} size={14} />
-        <span className="workflow-pixverse-reference-name" title={title}>{title}</span>
-        {assignment.analysisOnly ? <span className="reference-alias-badge">{t("task.referenceAnalysisOnlyBadge")}</span> : null}
-      </div>
-      {assignment.kind === "image" || assignment.kind === "video" ? (
-        <select
-          className="workflow-pixverse-reference-role"
-          value={assignment.analysisOnly ? "analysis" : "reference"}
-          onChange={(event) => onRoleChange(event.currentTarget.value === "analysis")}
-          aria-label={t("task.referenceRoleLabel")}
-        >
-          <option value="reference">{t("task.referenceRoleNumbered")}</option>
-          <option value="analysis">{t("task.referenceRoleAnalysisOnly")}</option>
-        </select>
-      ) : null}
-      <div className="workflow-pixverse-reference-edit-row">
-        {assignment.analysisOnly ? null : (
-          <input
-            className="workflow-pixverse-reference-alias"
-            value={aliasDraft}
-            aria-label={t("task.referenceAlias")}
-            spellCheck={false}
-            onChange={(event) => setAliasDraft(event.currentTarget.value)}
-            onBlur={() => {
-              if (aliasDraft.trim() !== assignment.alias) onAliasChange(aliasDraft);
-              setAliasDraft(assignment.alias);
-            }}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") (event.currentTarget as HTMLInputElement).blur();
-            }}
-          />
+    <NodeShell
+      id={id}
+      data={data}
+      selected={selected}
+      icon="video"
+      status={status}
+      isRunning={isProcessing}
+      onRun={() => void taskNodeActions?.runVideoProcessing?.(id)}
+      runDisabled={!video || (!outputVideo && !outputCover) || isProcessing}
+      runLabel={t("workflow.videoProcessingRun")}
+    >
+      <div className="video-processing-content nodrag">
+        {video ? (
+          <ConnectedMediaCard attachment={video} label={t("workflow.videoProcessingInput")} />
+        ) : (
+          <div className="video-frame-extract-empty">
+            <span>{t("workflow.videoProcessingMissingVideo")}</span>
+            <button type="button" className="video-frame-extract-connect" onClick={() => taskNodeActions?.createVideoInputForVideoProcessing?.(id)}>
+              <Icon name="plus-lg" size={14} />{t("workflow.frameExtractConnectVideo")}
+            </button>
+          </div>
         )}
-        <input
-          className="workflow-pixverse-reference-purpose"
-          value={purposeDraft}
-          placeholder={t("task.referencePurposePlaceholder")}
-          aria-label={t("task.referencePurposePlaceholder")}
-          onChange={(event) => setPurposeDraft(event.currentTarget.value)}
-          onBlur={() => {
-            if (purposeDraft !== assignment.purpose) onPurposeChange(purposeDraft);
-            setPurposeDraft(assignment.purpose);
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") (event.currentTarget as HTMLInputElement).blur();
-          }}
-        />
-        <div className="workflow-pixverse-reference-actions">
-          {!assignment.analysisOnly && assignment.alias ? <TooltipAnchor label={t("task.referenceInsert")}>
-            <IconButton className="nodrag" filled={false} icon="plus-lg" size="sm" aria-label={t("task.referenceInsert")} onClick={() => onInsert(assignment.alias)} />
-          </TooltipAnchor> : null}
-          <TooltipAnchor label={t("task.referenceMoveUp")}>
-            <IconButton className="nodrag" filled={false} icon="chevron-up" size="sm" aria-label={t("task.referenceMoveUp")} disabled={!canMoveUp} onClick={() => onMove(-1)} />
-          </TooltipAnchor>
-          <TooltipAnchor label={t("task.referenceMoveDown")}>
-            <IconButton className="nodrag" filled={false} icon="chevron-down" size="sm" aria-label={t("task.referenceMoveDown")} disabled={!canMoveDown} onClick={() => onMove(1)} />
-          </TooltipAnchor>
-          <TooltipAnchor label={t("task.referenceUnlink")}>
-            <IconButton className="nodrag" filled={false} icon="x" size="sm" aria-label={t("task.referenceUnlink")} onClick={onUnlink} />
-          </TooltipAnchor>
-        </div>
+        <section className="video-processing-section">
+          <div className="video-processing-section-heading"><strong>{t("workflow.videoProcessingOutputs")}</strong></div>
+          <div className="video-processing-toggles">
+            <Switch checked={outputVideo} label={t("workflow.videoProcessingOutputVideo")} onCheckedChange={(checked) => update({ videoProcessingOutputVideo: checked })} />
+            <Switch checked={outputCover} label={t("workflow.videoProcessingOutputCover")} onCheckedChange={(checked) => update({ videoProcessingOutputCover: checked })} />
+            <Switch checked={compressCover} label={t("workflow.videoProcessingCompressCover")} onCheckedChange={(checked) => update({ videoProcessingCompressCover: checked })} />
+          </div>
+        </section>
+        <section className="video-processing-section">
+          <div className="video-processing-section-heading"><strong>{t("workflow.videoProcessingExportSettings")}</strong></div>
+          <div className="video-processing-settings">
+            <label><span>{t("workflow.resolution")}</span><select className="nodrag" value={selectedSize} onChange={(event) => {
+              const [width, height] = event.currentTarget.value.split("x").map(Number);
+              update({ videoProcessingWidth: width, videoProcessingHeight: height });
+            }}>
+              <option value="900x1600">900 × 1600</option>
+              <option value="900x1200">900 × 1200</option>
+              <option value="720x1280">720 × 1280</option>
+              <option value="720x960">720 × 960</option>
+            </select></label>
+            <label><span>{t("workflow.videoProcessingQuality")}</span><select className="nodrag" value={data.videoProcessingQuality || "high"} onChange={(event) => update({ videoProcessingQuality: event.currentTarget.value as "high" | "medium" | "small" })}>
+              <option value="high">{t("workflow.videoProcessingHighQuality")}</option>
+              <option value="medium">{t("workflow.videoProcessingMediumQuality")}</option>
+              <option value="small">{t("workflow.videoProcessingSmallFile")}</option>
+            </select></label>
+          </div>
+        </section>
+        {data.videoProcessingError ? <p className="workflow-error" role="alert">{data.videoProcessingError}</p> : null}
       </div>
-    </div>
+    </NodeShell>
   );
+}
+
+function VideoFirstFrameReplaceNode({ id, data, selected }: Props): ReactElement {
+  const { t } = useI18n();
+  const connectedMedia = useConnectedSourceNodes(id).filter((node) => isMediaNode(node));
+  const imageNodes = connectedMedia.filter((node) => mediaKindOf(node) === "image");
+  const videoNodes = connectedMedia.filter((node) => mediaKindOf(node) === "video");
+  const unclassifiedNodes = connectedMedia.filter((node) => mediaKindOf(node) === null);
+  const imageOrder = data.videoFirstFrameReplaceImageOrder || [];
+  const orderedImageNodes = [...imageNodes].sort((a, b) => {
+    const ai = imageOrder.indexOf(a.id);
+    const bi = imageOrder.indexOf(b.id);
+    return (ai < 0 ? Number.MAX_SAFE_INTEGER : ai) - (bi < 0 ? Number.MAX_SAFE_INTEGER : bi);
+  });
+  const imageNode = orderedImageNodes[0];
+  const endImageNode = orderedImageNodes[1];
+  const videoNode = videoNodes.length === 1 ? videoNodes[0] : undefined;
+  const image = imageNode?.data.attachments.find((item) => item.kind === "image");
+  const endImage = endImageNode?.data.attachments.find((item) => item.kind === "image");
+  const video = videoNode?.data.attachments.find((item) => item.kind === "video");
+  const hasInvalidInputCount = imageNodes.length > 2 || videoNodes.length > 1 || connectedMedia.length > 3;
+  const needsEndImage = Boolean(data.videoFirstFrameReplaceEndFrame);
+  const readyInputs = !hasInvalidInputCount && unclassifiedNodes.length === 0 && imageNodes.length >= 1
+    && (!needsEndImage || imageNodes.length === 2) && Boolean(video);
+  const isRunning = data.videoFirstFrameReplaceStatus === "replacing";
+  const status = isRunning ? t("workflow.firstFrameReplaceRunning")
+    : data.videoFirstFrameReplaceStatus === "completed" ? t("workflow.firstFrameReplaceReady")
+      : data.videoFirstFrameReplaceStatus === "error" ? t("workflow.firstFrameReplaceFailed") : undefined;
+  const renderSlot = (labelKey: "workflow.firstFrameReplaceImageInput" | "workflow.firstFrameReplaceEndImageInput" | "workflow.firstFrameReplaceVideoInput", sourceNode?: ScatterNode, attachment?: Attachment): ReactElement => {
+    const label = t(labelKey);
+    const mediaKind = labelKey === "workflow.firstFrameReplaceVideoInput" ? "video" : "image";
+    return (
+      <section className="video-processing-section workflow-first-frame-slot" key={labelKey}>
+        <div className="video-processing-section-heading"><strong>{label}</strong><span>{mediaKind === "image" ? t("workflow.imageNode") : t("workflow.videoNode")}</span></div>
+        {attachment ? <ConnectedMediaCard attachment={attachment} label={label} /> : (
+          <div className="video-frame-extract-empty workflow-node-input-empty">
+            <span>{sourceNode ? t("workflow.mediaInputPending") : t(labelKey === "workflow.firstFrameReplaceEndImageInput" ? "workflow.firstFrameReplaceMissingEndImage" : mediaKind === "image" ? "workflow.firstFrameReplaceMissingImage" : "workflow.firstFrameReplaceMissingVideo")}</span>
+          </div>
+        )}
+      </section>
+    );
+  };
+
+  return (
+    <NodeShell
+      id={id}
+      data={data}
+      selected={selected}
+      icon="video"
+      status={status}
+      isRunning={isRunning}
+      onRun={() => void taskNodeActions?.runVideoFirstFrameReplace?.(id)}
+      runDisabled={!readyInputs || isRunning}
+      runLabel={t("workflow.firstFrameReplaceRun")}
+    >
+      <div className="workflow-node-standard-content nodrag">
+        {renderSlot("workflow.firstFrameReplaceImageInput", imageNode, image)}
+        {needsEndImage || endImageNode ? renderSlot("workflow.firstFrameReplaceEndImageInput", endImageNode, endImage) : null}
+        {renderSlot("workflow.firstFrameReplaceVideoInput", videoNode, video)}
+        {unclassifiedNodes.length ? <p className="workflow-node-intro workflow-first-frame-help">{t("workflow.firstFrameReplaceUnclassifiedInput", { count: unclassifiedNodes.length })}</p> : null}
+        {hasInvalidInputCount ? <p className="workflow-error" role="alert">{t("workflow.firstFrameReplaceInputLimit")}</p> : null}
+        <p className="workflow-node-intro workflow-first-frame-help">{t("workflow.firstFrameReplaceDescription")}</p>
+        {data.videoFirstFrameReplaceError ? <p className="workflow-error" role="alert">{data.videoFirstFrameReplaceError}</p> : null}
+      </div>
+    </NodeShell>
+  );
+}
+
+function automaticPixverseDuration(spec?: PixverseParameterCapability): PixverseCapabilityValue | undefined {
+  if (!spec || spec.supported === false || !spec.flag) return undefined;
+  const autoOption = spec.enum?.find((value) => value === 0 || String(value).trim().toLowerCase() === "auto");
+  if (autoOption !== undefined) return autoOption;
+  return spec.default === 0 || String(spec.default ?? "").trim().toLowerCase() === "auto" ? spec.default : undefined;
+}
+
+function pixverseDurationForInput(spec: PixverseParameterCapability | undefined, durationMs?: number): PixverseCapabilityValue | undefined {
+  if (!spec || spec.supported === false || !spec.flag || !durationMs || !Number.isFinite(durationMs)) return undefined;
+  const requestedSeconds = Math.max(1, Math.round(durationMs / 1000));
+  const numericOptions = (spec.enum || [])
+    .map((value) => ({ value, seconds: Number(value) }))
+    .filter((option) => Number.isFinite(option.seconds) && option.seconds > 0);
+  if (numericOptions.length) {
+    const exact = numericOptions.find((option) => option.seconds === requestedSeconds);
+    if (exact) return exact.value;
+    const nearest = numericOptions.reduce((best, option) => Math.abs(option.seconds - requestedSeconds) < Math.abs(best.seconds - requestedSeconds) ? option : best);
+    return nearest.value;
+  }
+  const automatic = automaticPixverseDuration(spec);
+  if (automatic !== undefined) return automatic;
+  const minimum = spec.min === undefined ? requestedSeconds : Math.max(spec.min, requestedSeconds);
+  const bounded = spec.max === undefined ? minimum : Math.min(spec.max, minimum);
+  return Math.max(1, Math.round(bounded));
 }
 
 function PixverseGenerationNode({ id, data, selected }: Props): ReactElement {
   const { t } = useI18n();
-  const nodes = useScatterStore((state) => state.nodes);
-  const edges = useScatterStore((state) => state.edges);
+  const connectedSources = useConnectedSourceNodes(id, false);
   const pixverseImageDefaultModel = useScatterStore((state) => state.pixverseImageDefaultModel);
   const pixverseImageDefaultModelReady = useScatterStore((state) => state.pixverseImageDefaultModelReady);
   const setPixverseImageCliDefaultModel = useScatterStore((state) => state.setPixverseImageCliDefaultModel);
   const photoOnly = data.replicationMode === "photo";
-  const mode = photoOnly ? "image" : data.pixverseMode || "video";
+  const mode = photoOnly || data.nodeKind === "pixverse-image-generation"
+    ? "image"
+    : data.nodeKind === "pixverse-video-generation" ? "video" : data.pixverseMode || "video";
   const videoMethod = data.pixverseVideoMethod || "create";
   const createMode: PixverseCreateMode = mode === "image" ? "image" : videoMethod === "reference" ? "reference" : "video";
   const [capabilities, setCapabilities] = useState<PixverseCreateCapabilities | null>(null);
   const [capabilitiesMode, setCapabilitiesMode] = useState<PixverseCreateMode | null>(null);
   const [loading, setLoading] = useState(true);
   const [capabilityFailed, setCapabilityFailed] = useState(false);
-  const promptRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     let current = true;
@@ -862,45 +1421,57 @@ function PixverseGenerationNode({ id, data, selected }: Props): ReactElement {
     });
   }, [capabilities, capabilitiesMode, createMode, id, pixverseImageDefaultModel, pixverseImageDefaultModelReady]);
 
-  const connectedSources = edges
-    .filter((edge) => edge.target === id && !edge.targetHandle)
-    .map((edge) => nodes.find((node) => node.id === edge.source))
-    .filter((node): node is ScatterNode => Boolean(node));
   const referenceAssignments = data.referenceAssignments || {};
-  const connectedMediaNodes = connectedSources.filter((node) => node.data.nodeKind === "image-reference" || node.data.nodeKind === "video-reference")
+  const connectedMediaNodes = connectedSources.filter((node) => mediaKindOf(node) === "image" || mediaKindOf(node) === "video" || mediaKindOf(node) === "audio")
     .map((node, index) => ({ node, order: referenceAssignments[node.id]?.order ?? index }))
     .sort((a, b) => a.order - b.order)
     .map(({ node }) => node);
-  const promptCandidates = connectedSources.filter((node) => node.data.nodeKind === "generic-prompt" && node.data.genericPromptText?.trim());
+  const hasConnectedVideoOrAudio = connectedMediaNodes.some((node) => {
+    const kind = mediaKindOf(node);
+    return (kind === "video" || kind === "audio") && node.data.attachments.some((attachment) => mediaKindOfAttachment(attachment) === kind);
+  });
+  const connectedVideoDurationMs = connectedMediaNodes
+    .filter((node) => mediaKindOf(node) === "video")
+    .flatMap((node) => node.data.attachments)
+    .find((attachment) => mediaKindOfAttachment(attachment) === "video" && Number(attachment.durationMs) > 0)?.durationMs;
+  const videoAliasIndexById = new Map<string, number>();
+  const imageAliasIndexById = new Map<string, number>();
+  const audioAliasIndexById = new Map<string, number>();
+  connectedMediaNodes.filter((node) => mediaKindOf(node) === "video").forEach((node, index) => videoAliasIndexById.set(node.id, index + 1));
+  connectedMediaNodes.filter((node) => mediaKindOf(node) === "image").forEach((node, index) => imageAliasIndexById.set(node.id, index + 1));
+  connectedMediaNodes.filter((node) => mediaKindOf(node) === "audio").forEach((node, index) => audioAliasIndexById.set(node.id, index + 1));
+  const promptCandidates = connectedSources.filter((node) => (node.data.nodeKind === "generic-prompt" && (node.data.genericPromptText?.trim() || node.data.body?.trim()))
+    || (node.data.nodeKind === "model-call" && node.data.modelOutputText?.trim())
+    || (node.data.nodeKind === "text-output" && node.data.body?.trim()));
+  const taskPromptCandidates = connectedSources.filter((node) => (node.data.nodeKind === "task" || !node.data.nodeKind) && node.data.body?.trim());
   const connectedPrompt = promptCandidates.find((node) => node.data.replicationAnalysisNodeId === data.replicationAnalysisNodeId)
     || (data.replicationAnalysisNodeId ? undefined : promptCandidates[0])
-    || (data.replicationAnalysisNodeId ? undefined : connectedSources.find((node) => (node.data.nodeKind === "task" || !node.data.nodeKind) && node.data.body?.trim()));
-  const requiresDepthVideo = data.replicationMode === "video"
-    || connectedPrompt?.data.replicationMode === "video";
-  const depthOutputIds = depthOutputVideoIds(nodes, edges);
-  const videoAnalysisSourceIds = new Set(edges
-    .filter((edge) => {
-      if (edge.targetHandle) return false;
-      const target = nodes.find((node) => node.id === edge.target);
-      return target?.data.nodeKind === "replication-analysis" || target?.data.nodeKind === "replication-comparison";
-    })
-    .map((edge) => edge.source));
-  const generationMediaNodes = connectedMediaNodes.filter((node) => canUseGenerationMedia(
-    referenceAssignments[node.id],
-    node.data.nodeKind === "video-reference",
-    videoAnalysisSourceIds.has(node.id),
-    depthOutputIds.has(node.id),
-    requiresDepthVideo
-  ));
+    || (promptCandidates.length === 0 && taskPromptCandidates.length === 1 ? taskPromptCandidates[0] : undefined)
+    || undefined;
+  const requiresDepthVideo = (data.replicationMode === "video"
+    || connectedPrompt?.data.replicationMode === "video")
+    && data.pixverseVideoMethod !== "reference";
+  const depthOutputIdList = useScatterStore(useShallow((state) => [...depthOutputVideoIds(state.nodes, state.edges)].sort()));
+  const depthOutputIds = useMemo(() => new Set(depthOutputIdList), [depthOutputIdList]);
+  const generationMediaNodes = connectedMediaNodes.filter((node) => {
+    return canUseGenerationMedia(
+      referenceAssignments[node.id],
+      mediaKindOf(node) === "video",
+      false,
+      depthOutputIds.has(node.id),
+      requiresDepthVideo,
+      true
+    );
+  });
   const hasMissingAssignedImage = connectedMediaNodes.some((node) => {
     const assignment = referenceAssignments[node.id];
     return assignment?.kind === "image"
       && !assignment.analysisOnly
       && Boolean(assignment.alias?.trim())
-      && !node.data.attachments.some((attachment) => attachment.kind === "image");
+      && !node.data.attachments.some((attachment) => mediaKindOfAttachment(attachment) === "image");
   });
-  const promptFromConnection = connectedPrompt?.data.genericPromptText?.trim() || connectedPrompt?.data.body?.trim() || "";
-  const prompt = data.body || promptFromConnection;
+  const promptFromConnection = connectedPrompt?.data.modelOutputText?.trim() || connectedPrompt?.data.genericPromptText?.trim() || connectedPrompt?.data.body?.trim() || "";
+  const prompt = promptFromConnection;
   const isFollowingDefault = data.pixverseModelSource === "default"
     || (data.pixverseModelSource !== "custom" && (!data.pixverseModel || data.pixverseModel === capabilities?.defaultModel));
   const preferredImageModelExists = Boolean(capabilities?.models.some((item) => item.id === pixverseImageDefaultModel));
@@ -911,25 +1482,55 @@ function PixverseGenerationNode({ id, data, selected }: Props): ReactElement {
     ? effectiveDefaultModel
     : data.pixverseModel || capabilities?.defaultModel || "";
   const selectedModel = capabilities?.models.find((model) => model.id === modelId);
-  const globalParameterSpecs = capabilities?.parameters || {};
-  const modelParameterSpecs = selectedModel?.parameters || {};
-  const parameterSpecs: Record<string, PixverseParameterCapability> = Object.fromEntries(
-    Object.entries({ ...globalParameterSpecs, ...modelParameterSpecs }).map(([name, spec]) => [
-      name,
-      { ...(globalParameterSpecs[name] || {}), ...spec }
-    ])
-  );
-  const currentSettings = {
-    ...defaultPixverseSettings(capabilities, modelId),
-    ...(data.pixverseSettings || {})
+  const durationSpec = useMemo(() => ({
+    ...(capabilities?.parameters.duration || {}),
+    ...(selectedModel?.parameters.duration || {})
+  }), [capabilities, selectedModel]);
+  useEffect(() => {
+    if (mode !== "video" || !capabilities || capabilitiesMode !== createMode) return;
+    const current = useScatterStore.getState().nodes.find((item) => item.id === id);
+    if (!current || current.data.pixverseStatus === "running") return;
+    const desiredMethod = hasConnectedVideoOrAudio ? "reference" : "create";
+    const duration = hasConnectedVideoOrAudio && connectedVideoDurationMs
+      ? pixverseDurationForInput(durationSpec, connectedVideoDurationMs)
+      : automaticPixverseDuration(durationSpec);
+    const nextSettings = { ...(current.data.pixverseSettings || {}) };
+    if (duration === undefined) delete nextSettings.duration;
+    else nextSettings.duration = duration;
+    const currentDuration = current.data.pixverseSettings?.duration;
+    const durationChanged = duration === undefined
+      ? currentDuration !== undefined
+      : String(currentDuration) !== String(duration);
+    const methodChanged = current.data.pixverseVideoMethod !== desiredMethod;
+    if (!durationChanged && !methodChanged) return;
+    taskNodeActions?.updateNodeData(id, {
+      ...(methodChanged ? { pixverseVideoMethod: desiredMethod } : {}),
+      ...(durationChanged ? { pixverseSettings: nextSettings } : {}),
+      pixverseStatus: "idle",
+      pixverseError: undefined
+    });
+  }, [capabilities, capabilitiesMode, connectedVideoDurationMs, createMode, data.pixverseSettings, data.pixverseVideoMethod, hasConnectedVideoOrAudio, id, mode, durationSpec]);
+  const connectedAudioNodes = connectedMediaNodes.filter((node) => mediaKindOf(node) === "audio");
+  // The CLI exposes the media-list flag globally and model-specific support/counts
+  // on each model. Merge them just like the main-process argument builder does.
+  const audioReferenceCapability = {
+    ...(capabilities?.parameters.audios || {}),
+    ...(selectedModel?.parameters.audios || {})
   };
-  const parameterEntries = Object.entries(parameterSpecs).filter(([key, spec]) =>
-    spec.supported !== false
-    && Boolean(spec.flag)
-    && !["prompt", "model", "image", "images", "videos", "audios", "wait", "timeout", "json", "idempotency_key"].includes(key)
-  );
-  const status = data.pixverseStatus === "running" ? t("workflow.pixverseRunning")
-    : data.pixverseStatus === "completed" ? t("workflow.depthReady")
+  const supportsAudioReferences = createMode === "reference"
+    && audioReferenceCapability?.supported !== false
+    && audioReferenceCapability?.type === "media_list"
+    && Boolean(audioReferenceCapability.flag);
+  const hasUnsupportedAudioReferences = connectedAudioNodes.length > 0 && !supportsAudioReferences;
+  const status = data.pixverseStatus === "running"
+    ? data.pixverseProgress === "submitting" ? t("workflow.pixverseProgressSubmitting")
+      : data.pixverseProgress === "waiting" ? t("workflow.pixverseProgressWaiting")
+        : data.pixverseProgress === "collecting-results"
+          ? (data.pixverseTotalCount || 0) > 1
+            ? t("workflow.pixverseProgressCollectingCount", { completed: data.pixverseCompletedCount || 0, total: data.pixverseTotalCount || 0 })
+            : t("workflow.pixverseProgressCollecting")
+          : t("workflow.pixverseProgressPreparing")
+    : data.pixverseStatus === "completed" ? t("workflow.pixverseCompletedShort")
       : data.pixverseStatus === "error" ? t("workflow.pixverseFailed") : undefined;
   const errorText = (() => {
     switch (data.pixverseError as PixverseGenerationError | undefined) {
@@ -943,150 +1544,121 @@ function PixverseGenerationNode({ id, data, selected }: Props): ReactElement {
       case "reference-required": return t("workflow.pixverseError.reference-required");
       case "generation-failed": return t("workflow.pixverseError.generation-failed");
       case "download-failed": return t("workflow.pixverseError.download-failed");
+      case "result-link-missing": return t("workflow.pixverseError.result-link-missing");
+      case "generation-response-missing-id": return t("workflow.pixverseError.generation-response-missing-id");
+      case "reference-video-review-uncertain": return t("workflow.pixverseError.reference-video-review-uncertain");
+      case "reference-video-rejected": return t("workflow.pixverseError.reference-video-rejected");
       default: return "";
     }
   })();
+  const recoveryMode = mode === "image" ? "image" : videoMethod === "reference" ? "reference" : "video";
+  const canRecoverPixverseTask = Boolean(data.pixverseActiveRunId && data.pixverseStatus !== "completed"
+    || data.pixverseTaskIds?.length && data.pixverseRecoveryMode === recoveryMode);
+  const reportedProgress = (data.pixverseTaskStatuses || [])
+    .map((task) => task.progress)
+    .filter((value): value is number => typeof value === "number");
+  const actualProgressPercent = reportedProgress.length
+    ? Math.round(reportedProgress.reduce((sum, value) => sum + value, 0) / reportedProgress.length)
+    : undefined;
+  const taskStatusLabel = (task: PixverseTaskStatus): string => {
+    const label = task.status === "queued" ? t("workflow.pixverseTaskQueued")
+      : task.status === "generating" ? t("workflow.pixverseTaskGenerating")
+        : task.status === "completed" ? t("workflow.pixverseTaskCompleted")
+          : task.status === "failed" ? t("workflow.pixverseTaskFailed")
+            : t("workflow.pixverseTaskUnknown");
+    return `${label}${typeof task.progress === "number" ? ` · ${Math.round(task.progress)}%` : ""}`;
+  };
 
-  const updateSetting = (name: string, value: PixverseCapabilityValue): void => {
-    taskNodeActions?.updateNodeData(id, {
-      pixverseSettings: { ...(data.pixverseSettings || {}), [name]: value },
-      pixverseStatus: "idle",
-      pixverseError: undefined
-    });
-  };
-  const changeMode = (nextMode: "image" | "video"): void => {
-    if (photoOnly && nextMode !== "image") return;
-    taskNodeActions?.updateNodeData(id, { pixverseMode: nextMode, pixverseSettings: {}, pixverseStatus: "idle", pixverseError: undefined });
-  };
-  const changeVideoMethod = (nextMethod: "create" | "reference"): void => {
-    taskNodeActions?.updateNodeData(id, { pixverseVideoMethod: nextMethod, pixverseSettings: {}, pixverseStatus: "idle", pixverseError: undefined });
-  };
-  const insertReference = (alias: string): void => {
-    const textarea = promptRef.current;
-    const current = data.body || promptFromConnection;
-    const start = textarea?.selectionStart ?? current.length;
-    const end = textarea?.selectionEnd ?? start;
-    const before = current.slice(0, start);
-    const after = current.slice(end);
-    const prefix = before && !/\s$/.test(before) ? " " : "";
-    const suffix = after && !/^\s/.test(after) ? " " : "";
-    const next = `${before}${prefix}${alias}${suffix}${after}`;
-    const cursor = before.length + prefix.length + alias.length + suffix.length;
-    taskNodeActions?.updateNodeData(id, { body: next, pixverseStatus: "idle", pixverseError: undefined });
-    requestAnimationFrame(() => {
-      textarea?.focus();
-      textarea?.setSelectionRange(cursor, cursor);
-    });
-  };
-  const changeModel = (nextModel: string): void => {
-    taskNodeActions?.updateNodeData(id, { pixverseModel: nextModel, pixverseModelSource: "custom", pixverseSettings: {}, pixverseStatus: "idle", pixverseError: undefined });
-  };
-  const canRun = Boolean(capabilities && modelId && prompt.trim())
+  const canRun = (canRecoverPixverseTask || Boolean(capabilities && modelId && prompt.trim()))
     && data.pixverseStatus !== "running"
-    && !hasMissingAssignedImage
-    && !(createMode === "reference" && generationMediaNodes.length === 0);
+    && (canRecoverPixverseTask || !hasMissingAssignedImage)
+    && (canRecoverPixverseTask || !hasUnsupportedAudioReferences)
+    && (canRecoverPixverseTask || !(createMode === "reference" && generationMediaNodes.length === 0));
 
   return (
-    <NodeShell id={id} data={data} selected={selected} icon={mode === "image" ? "image-square, picture, library.svg" : "video"} status={status} runLabel={t("workflow.pixverseRun")} onRun={() => void taskNodeActions?.runPixverseGeneration?.(id)} runDisabled={!canRun}>
+    <NodeShell id={id} data={data} selected={selected} icon={mode === "image" ? "image-square, picture, library.svg" : "video"} status={status} runLabel={canRecoverPixverseTask ? t("workflow.pixverseRecover") : t("workflow.pixverseRun")} onRun={() => void taskNodeActions?.runPixverseGeneration?.(id)} runDisabled={!canRun}>
       <div className="workflow-pixverse-settings nodrag">
-        {photoOnly ? (
-          <div className="workflow-pixverse-mode-row is-photo-only" role="group" aria-label={t("workflow.pixverseMode")}>
-            <span className="workflow-pixverse-mode is-active">{t("workflow.pixverseImageMode")}</span>
-          </div>
-        ) : (
-          <div className="workflow-pixverse-mode-row" role="group" aria-label={t("workflow.pixverseMode")}>
-            <button type="button" className={`workflow-pixverse-mode ${mode === "image" ? "is-active" : ""}`} onClick={() => changeMode("image")}>{t("workflow.pixverseImageMode")}</button>
-            <button type="button" className={`workflow-pixverse-mode ${mode === "video" ? "is-active" : ""}`} onClick={() => changeMode("video")}>{t("workflow.pixverseVideoMode")}</button>
-          </div>
-        )}
-        {mode === "video" ? (
-          <div className="workflow-pixverse-method-row" role="group" aria-label={t("workflow.pixverseVideoMode")}>
-            <button type="button" className={`workflow-pixverse-method ${videoMethod === "create" ? "is-active" : ""}`} onClick={() => changeVideoMethod("create")}>{t("workflow.pixverseVideoCreate")}</button>
-            <button type="button" className={`workflow-pixverse-method ${videoMethod === "reference" ? "is-active" : ""}`} onClick={() => changeVideoMethod("reference")}>{t("workflow.pixverseVideoReference")}</button>
+        <div className="node-parameter-preview">
+          <span>{mode === "image" ? t("workflow.pixverseImageMode") : t("workflow.pixverseVideoMode")}</span>
+          {mode === "video" ? <span>{videoMethod === "reference" ? t("workflow.pixverseVideoReference") : t("workflow.pixverseVideoCreate")}</span> : null}
+          <span>{selectedModel?.displayName || (loading ? t("workflow.pixverseModelLoading") : modelId || t("workflow.pixverseModelUnavailable"))}</span>
+        </div>
+        {data.pixverseStatus === "running" ? (
+          <div className="workflow-pixverse-run-progress" role="status" aria-live="polite">
+            <strong>{status}</strong>
+            <span className={`workflow-pixverse-run-progress-track ${actualProgressPercent === undefined ? "" : "is-determinate"}`} aria-hidden="true">
+              <i style={actualProgressPercent === undefined ? undefined : { width: `${actualProgressPercent}%` }} />
+            </span>
+            {data.pixverseTaskStatuses?.length ? (
+              <div className="workflow-pixverse-task-status-list">
+                {data.pixverseTaskStatuses.map((task, index) => (
+                  <small key={task.taskId}>{t("workflow.pixverseTaskProgressItem", { index: index + 1, status: taskStatusLabel(task) })}</small>
+                ))}
+              </div>
+            ) : null}
+            {data.pixverseTaskIds?.length ? <small>{t("workflow.pixverseTaskId")}: {data.pixverseTaskIds.join(", ")}</small> : null}
           </div>
         ) : null}
-        <label className="workflow-pixverse-prompt-label" htmlFor={`pixverse-prompt-${id}`}>{t("workflow.pixversePrompt")}</label>
-        <AutoResizeTextarea
-          nodeId={id}
-          ref={promptRef}
-          id={`pixverse-prompt-${id}`}
-          className="workflow-pixverse-prompt nodrag nowheel"
-          value={data.body || promptFromConnection}
-          placeholder={t("workflow.pixversePromptPlaceholder")}
-          onChange={(event) => taskNodeActions?.updateNodeData(id, { body: event.currentTarget.value, pixverseStatus: "idle", pixverseError: undefined })}
-        />
-        <section className="workflow-pixverse-inputs" aria-label={t("workflow.pixverseInputs")}>
-          <strong>{t("workflow.pixverseInputs")}</strong>
-          {connectedMediaNodes.length ? connectedMediaNodes.map((node, index) => {
-            const assignment = referenceAssignments[node.id] || {
-              kind: node.data.nodeKind === "image-reference" ? "image" as const : "video" as const,
-              alias: node.data.nodeKind === "image-reference" ? `@图${index + 1}` : `@视频${index + 1}`,
-              purpose: "",
-              order: index
-            };
-            return <PixverseReferenceRow
-              key={node.id}
-              mediaNode={node}
-              assignment={assignment}
-              canMoveUp={index > 0}
-              canMoveDown={index < connectedMediaNodes.length - 1}
-              onAliasChange={(alias) => taskNodeActions?.updateReferenceAlias(id, node.id, alias)}
-              onPurposeChange={(purpose) => taskNodeActions?.updateReferencePurpose(id, node.id, purpose)}
-              onRoleChange={(analysisOnly) => taskNodeActions?.updateReferenceRole(id, node.id, analysisOnly)}
-              onMove={(direction) => taskNodeActions?.moveReference(id, node.id, direction)}
-              onUnlink={() => taskNodeActions?.unlinkReference(id, node.id)}
-              onInsert={insertReference}
-            />;
-          }) : <small>{t("workflow.pixverseNoInputs")}</small>}
+        <div className={`workflow-pixverse-prompt-link ${prompt ? "is-connected" : "is-missing"}`} role="status">
+          <span aria-hidden="true" />
+          {prompt ? t("workflow.pixversePromptConnected") : t("workflow.pixversePromptRequired")}
+        </div>
+        <section className="workflow-pixverse-inputs workflow-viggle-inputs" aria-label={t("workflow.pixverseInputs")}>
+          <div className="workflow-viggle-material-section">
+            <strong className="workflow-viggle-material-heading">{t("workflow.pixverseVideoInputs")}</strong>
+            {connectedMediaNodes.flatMap((node) => mediaKindOf(node) === "video"
+              ? node.data.attachments.filter((attachment) => mediaKindOfAttachment(attachment) === "video").map((attachment, attachmentIndex) => ({ node, attachment, attachmentIndex }))
+              : []).map(({ node, attachment, attachmentIndex }) => {
+                const alias = referenceAssignments[node.id]?.alias || `@视频${videoAliasIndexById.get(node.id) || 1}`;
+                return <div className="workflow-viggle-asset-row" key={`${node.id}:${attachment.id}`}>
+                  <span className="workflow-viggle-asset-preview"><video src={attachment.fileUrl} muted playsInline preload="metadata" /></span>
+                  <span className="workflow-viggle-asset-copy"><strong>{attachmentIndex ? `${alias} · ${attachmentIndex + 1}` : alias}</strong><small title={attachment.originalName}>{attachment.originalName}</small></span>
+                </div>;
+              })}
+            {!connectedMediaNodes.some((node) => mediaKindOf(node) === "video" && node.data.attachments.some((attachment) => mediaKindOfAttachment(attachment) === "video"))
+              ? <small>{t("workflow.pixverseNoVideoInputs")}</small> : null}
+          </div>
+          <div className="workflow-viggle-material-section">
+            <strong className="workflow-viggle-material-heading">{t("workflow.pixverseImageInputs")}</strong>
+            {connectedMediaNodes.flatMap((node) => mediaKindOf(node) === "image"
+              ? node.data.attachments.filter((attachment) => mediaKindOfAttachment(attachment) === "image").map((attachment, attachmentIndex) => ({ node, attachment, attachmentIndex }))
+              : []).map(({ node, attachment, attachmentIndex }) => {
+                const alias = referenceAssignments[node.id]?.alias || `@图${imageAliasIndexById.get(node.id) || 1}`;
+                return <div className="workflow-viggle-asset-row" key={`${node.id}:${attachment.id}`}>
+                  <span className="workflow-viggle-asset-preview"><img src={attachment.fileUrl} alt="" /></span>
+                  <span className="workflow-viggle-asset-copy"><strong>{attachmentIndex ? `${alias} · ${attachmentIndex + 1}` : alias}</strong><small title={attachment.originalName}>{attachment.originalName}</small></span>
+                </div>;
+              })}
+            {!connectedMediaNodes.some((node) => mediaKindOf(node) === "image" && node.data.attachments.some((attachment) => mediaKindOfAttachment(attachment) === "image"))
+              ? <small>{t("workflow.pixverseNoImageInputs")}</small> : null}
+          </div>
+          {connectedAudioNodes.length ? (
+            <div className="workflow-viggle-material-section">
+              <strong className="workflow-viggle-material-heading">{t("workflow.pixverseAudioInputs")}</strong>
+              {connectedAudioNodes.flatMap((node) => node.data.attachments.filter((attachment) => mediaKindOfAttachment(attachment) === "audio").map((attachment) => ({ node, attachment })))
+                .map(({ node, attachment }) => (
+                  <div className="workflow-viggle-asset-row" key={`${node.id}:${attachment.id}`}>
+                    <span className="workflow-viggle-asset-preview workflow-pixverse-audio-asset"><Icon name="voice-5-bars, soundwave.svg" size={18} /></span>
+                    <span className="workflow-viggle-asset-copy"><strong>@音频{audioAliasIndexById.get(node.id) || 1}</strong><small title={attachment.originalName}>{attachment.originalName}</small></span>
+                  </div>
+                ))}
+            </div>
+          ) : null}
         </section>
+        {hasUnsupportedAudioReferences ? <p className="workflow-node-intro workflow-pixverse-audio-warning" role="alert">{t("workflow.pixverseAudioReferenceUnsupported")}</p> : null}
         {hasMissingAssignedImage ? <p className="workflow-error" role="alert">{t("workflow.pixverseError.reference-required")}</p> : null}
-        {loading ? <p className="workflow-node-intro">{t("workflow.pixverseModelLoading")}</p> : capabilityFailed ? <p className="workflow-error" role="alert">{t("workflow.pixverseModelUnavailable")}</p> : capabilities ? (
-          <div className="workflow-pixverse-controls">
-            <DepthSettingSelect
-              label={t("workflow.model")}
-              value={modelId}
-              onChange={changeModel}
-              options={capabilities.models.map((model) => ({ value: model.id, label: model.displayName }))}
-            />
-            {parameterEntries.map(([name, spec]) => {
-              const labelKey = pixverseParameterLabelKeys[name as keyof typeof pixverseParameterLabelKeys];
-              const label = labelKey ? t(labelKey) : name.replaceAll("_", " ");
-              const value = currentSettings[name];
-              if (spec.type === "boolean" || typeof spec.default === "boolean") {
-                return <Switch key={name} label={label} checked={typeof value === "boolean" ? value : Boolean(spec.default)} onCheckedChange={(checked) => updateSetting(name, checked)} />;
-              }
-              if (spec.enum?.length) {
-                const defaultValue = spec.default ?? spec.enum[0];
-                const selectedValue = value ?? defaultValue;
-                return <DepthSettingSelect
-                  key={name}
-                  label={label}
-                  value={String(selectedValue)}
-                  onChange={(next) => updateSetting(name, parameterValueFromString(next, spec.enum || []))}
-                  options={spec.enum.map((option) => ({ value: String(option), label: name === "duration" && option === 0 ? t("workflow.pixverseAuto") : String(option) }))}
-                />;
-              }
-              if (spec.type === "integer" || name === "count" || name === "seed") {
-                return <label className="workflow-pixverse-number-row" key={name}>
-                  <span>{label}</span>
-                  <input
-                    className="workflow-pixverse-number nodrag"
-                    type="number"
-                    min={spec.min}
-                    max={spec.max}
-                    value={typeof value === "number" ? value : ""}
-                    onChange={(event) => {
-                      if (event.currentTarget.value === "") return;
-                      updateSetting(name, Number(event.currentTarget.value));
-                    }}
-                  />
-                </label>;
-              }
-              return null;
-            })}
-          </div>
-        ) : null}
+        {capabilityFailed ? <p className="workflow-error" role="alert">{t("workflow.pixverseModelUnavailable")}</p> : null}
         {data.pixverseError ? <p className="workflow-error" role="alert">{errorText}</p> : null}
+        {data.pixverseStatus === "error" && data.pixverseTaskStatuses?.length ? (
+          <div className="workflow-pixverse-task-ids" role="status">
+            <strong>{t("workflow.pixverseTaskId")}</strong>
+            {data.pixverseTaskStatuses.map((task, index) => (
+              <code key={task.taskId}>{t("workflow.pixverseTaskProgressItem", { index: index + 1, status: taskStatusLabel(task) })} · {task.taskId}</code>
+            ))}
+          </div>
+        ) : canRecoverPixverseTask && data.pixverseTaskIds?.length ? (
+          <div className="workflow-pixverse-task-ids" role="status"><strong>{t("workflow.pixverseTaskId")}</strong><code>{data.pixverseTaskIds.join(", ")}</code></div>
+        ) : null}
       </div>
     </NodeShell>
   );
@@ -1094,56 +1666,377 @@ function PixverseGenerationNode({ id, data, selected }: Props): ReactElement {
 
 function ViggleRemakeNode({ id, data, selected }: Props): ReactElement {
   const { t } = useI18n();
-  const nodes = useScatterStore((state) => state.nodes);
-  const edges = useScatterStore((state) => state.edges);
-  const connectedSources = edges
-    .filter((edge) => edge.target === id && !edge.targetHandle)
-    .map((edge) => nodes.find((node) => node.id === edge.source))
-    .filter((node): node is ScatterNode => Boolean(node));
+  const [clockNow, setClockNow] = useState(Date.now());
+  const connectedSources = useConnectedSourceNodes(id, false);
   const referenceAssignments = data.referenceAssignments || {};
   const connectedMediaNodes = connectedSources
-    .filter((node) => node.data.nodeKind === "image-reference" || node.data.nodeKind === "video-reference")
+    .filter((node) => mediaKindOf(node) !== null)
     .map((node, index) => ({ node, order: referenceAssignments[node.id]?.order ?? index }))
     .sort((a, b) => a.order - b.order)
     .map(({ node }) => node);
-  const drivingNode = connectedMediaNodes.find((node) => node.data.nodeKind === "video-reference" && node.data.attachments.some((a) => a.kind === "video"));
-  const characterNodes = connectedMediaNodes.filter((node) => node.data.nodeKind === "image-reference" && node.data.attachments.some((a) => a.kind === "image"));
-  const promptSource = connectedSources.find((node) => (node.data.nodeKind === "generic-prompt" && node.data.genericPromptText?.trim()) || ((node.data.nodeKind === "task" || !node.data.nodeKind) && node.data.body?.trim()));
-  const prompt = data.vigglePrompt ?? promptSource?.data.genericPromptText?.trim() ?? promptSource?.data.body?.trim() ?? "";
+  const drivingNode = connectedMediaNodes.find((node) => mediaKindOf(node) === "video" && node.data.attachments.some((a) => a.kind === "video"));
+  const characterNodes = connectedMediaNodes.filter((node) => mediaKindOf(node) === "image" && node.data.attachments.some((a) => a.kind === "image"));
+  const drivingAttachment = drivingNode?.data.attachments.find((attachment) => attachment.kind === "video");
+  const characterAttachments = characterNodes.flatMap((node) => node.data.attachments
+    .filter((attachment) => attachment.kind === "image")
+    .map((attachment) => ({ node, attachment })));
+  const hasInputMaterials = Boolean(drivingAttachment || characterAttachments.length);
   const enhanceMode = data.viggleEnhanceMode || "planner";
-  const rate = enhanceMode === "normal" ? 1 : enhanceMode === "agent" ? 10 : 5;
   const drivingDurationMs = drivingNode?.data.attachments.find((a) => a.kind === "video")?.durationMs;
-  const cost = drivingDurationMs ? Math.max(1, Math.ceil(drivingDurationMs / 1000)) * rate : null;
-  const status = data.viggleStatus === "running" ? t("workflow.viggleRunning") : data.viggleStatus === "completed" ? t("workflow.viggleCompleted") : data.viggleStatus === "error" ? t("workflow.viggleFailed") : undefined;
-  const errorKey = data.viggleError ? (`workflow.viggleError.${data.viggleError}` as "workflow.viggleError.generation-failed") : null;
+  const cost = drivingDurationMs ? viggleCostCredits(enhanceMode, drivingDurationMs) : null;
+  const drivingVideoTooShort = typeof drivingDurationMs === "number" && drivingDurationMs < 5000;
+  const isRunning = data.viggleStatus === "running";
+  useEffect(() => {
+    if (!isRunning) return undefined;
+    setClockNow(Date.now());
+    const timer = window.setInterval(() => setClockNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [data.viggleRunStartedAt, isRunning]);
+  const progressPhase: ViggleProgressPhase = data.viggleProgressPhase || "preparing";
+  const phaseLabel = t(`workflow.viggleProgress.${progressPhase}` as "workflow.viggleProgress.preparing");
+  const elapsed = t("workflow.viggleElapsed", { time: formatElapsedTime(clockNow - (data.viggleRunStartedAt || clockNow)) });
+  const progressPercent = viggleProgressPercent(data.viggleProgressPercent);
+  const status = isRunning
+    ? `${phaseLabel}${typeof data.viggleQueuePosition === "number" ? ` · ${t("workflow.viggleQueuePosition", { position: data.viggleQueuePosition })}` : ""} · ${elapsed}`
+    : data.viggleStatus === "completed" ? t("workflow.viggleCompleted") : data.viggleStatus === "error" ? t("workflow.viggleFailed") : !drivingAttachment || !characterAttachments.length ? t("workflow.viggleNotConfigured") : undefined;
+  const errorKey = data.viggleError
+    ? (`workflow.viggleError.${data.viggleError}` as "workflow.viggleError.generation-failed")
+    : drivingVideoTooShort ? "workflow.viggleError.driving-video-too-short" : null;
   return (
-    <NodeShell id={id} data={data} selected={selected} icon="video" status={status} onRun={() => void taskNodeActions?.runViggleRemake?.(id)} runDisabled={data.viggleStatus === "running"} runLabel={t("workflow.viggleRun")}>
-      <div className="workflow-pixverse-content nodrag">
-        <div className="workflow-pixverse-controls">
-          <DepthSettingSelect label={t("workflow.viggleEnhanceMode")} value={enhanceMode} onChange={(value) => taskNodeActions?.updateNodeData(id, { viggleEnhanceMode: value as "normal" | "planner" | "agent" })} options={[
-            { value: "normal", label: `${t("workflow.viggleEnhanceNormal")} · ${t("workflow.viggleEnhanceNormalHint")}` },
-            { value: "planner", label: `${t("workflow.viggleEnhancePlanner")} · ${t("workflow.viggleEnhancePlannerHint")}` },
-            { value: "agent", label: `${t("workflow.viggleEnhanceAgent")} · ${t("workflow.viggleEnhanceAgentHint")}` }
-          ]} />
-          <Switch label={t("workflow.viggleWatermark")} checked={Boolean(data.viggleWatermark)} onCheckedChange={(checked) => taskNodeActions?.updateNodeData(id, { viggleWatermark: checked })} />
-        </div>
-        <label className="workflow-pixverse-prompt-label" htmlFor={`viggle-prompt-${id}`}>{t("workflow.vigglePrompt")}</label>
-        <AutoResizeTextarea nodeId={id} id={`viggle-prompt-${id}`} className="workflow-pixverse-prompt nodrag nowheel" value={prompt} placeholder={t("workflow.vigglePromptPlaceholder")} onChange={(event) => taskNodeActions?.updateNodeData(id, { vigglePrompt: event.currentTarget.value, viggleStatus: "idle", viggleError: undefined })} />
-        <section className="workflow-pixverse-inputs" aria-label={t("workflow.viggleDrivingVideo")}>
-          <strong>{t("workflow.viggleDrivingVideo")}</strong>
-          <small>{drivingNode ? drivingNode.data.attachments.find((a) => a.kind === "video")?.originalName || drivingNode.data.title : t("workflow.viggleNoDrivingVideo")}</small>
-          <strong>{t("workflow.viggleCharacters")} ({characterNodes.length}/10)</strong>
-          {characterNodes.length ? characterNodes.map((node, index) => <small key={node.id}>{`Character${index + 1} · ${node.data.attachments.find((a) => a.kind === "image")?.originalName || node.data.title}`}</small>) : <small>{t("workflow.viggleNoCharacter")}</small>}
+    <NodeShell id={id} data={data} selected={selected} icon="video" status={status} onRun={() => void taskNodeActions?.runViggleRemake?.(id)} runDisabled={data.viggleStatus === "running" || drivingVideoTooShort} runLabel={t("workflow.viggleRun")}>
+      <div className="workflow-pixverse-content workflow-viggle-content nodrag">
+        {isRunning ? (
+          <div className="workflow-viggle-progress" role="status" aria-live="polite">
+            <div className="workflow-viggle-progress-copy"><strong>{phaseLabel}</strong><span>{elapsed}</span></div>
+            <div className="workflow-viggle-progress-track" aria-hidden="true"><span style={progressPercent !== undefined ? { width: `${progressPercent}%`, animation: "none" } : undefined} /></div>
+            {progressPercent !== undefined ? <span className="workflow-viggle-queue-meta">{t("workflow.viggleReportedProgress", { progress: progressPercent })}</span> : null}
+            {data.viggleJobId ? <code className="workflow-viggle-job-id">{t("workflow.viggleJobId")}: {data.viggleJobId}</code> : null}
+            {data.viggleServiceStatus ? <span className="workflow-viggle-queue-meta">{t("workflow.viggleServiceStatus", { status: data.viggleServiceStatus })}</span> : null}
+            {typeof data.viggleQueuePosition === "number" ? <span className="workflow-viggle-queue-meta">{t("workflow.viggleQueuePosition", { position: data.viggleQueuePosition })}</span> : null}
+            {typeof data.viggleEstimatedWaitSeconds === "number" ? <span className="workflow-viggle-queue-meta">{t("workflow.viggleEstimatedWait", { time: formatElapsedTime(data.viggleEstimatedWaitSeconds * 1000) })}</span> : null}
+          </div>
+        ) : null}
+        {!hasInputMaterials ? (
+          <button
+            className="workflow-viggle-empty-zone nodrag nopan"
+            type="button"
+            onClick={() => void taskNodeActions?.chooseViggleMaterialsForNode(id)}
+            onDragOver={(event) => event.preventDefault()}
+            onDrop={(event) => {
+              event.preventDefault();
+              if (event.dataTransfer.files.length) void taskNodeActions?.addViggleMaterialsForNode(id, event.dataTransfer.files, "drop");
+            }}
+          >
+            <Icon name="folder-plus" size={44} className="workflow-viggle-empty-icon" />
+            <strong>{t("workflow.viggleEmptyTitle")}</strong>
+            <span>{t("workflow.viggleEmptyHint")}</span>
+            <span className="workflow-viggle-add-materials"><Icon name="plus-lg" size={16} />{t("workflow.viggleAddMaterials")}</span>
+          </button>
+        ) : (
+          <section className="workflow-pixverse-inputs workflow-viggle-inputs" aria-label={t("workflow.viggleInputMaterials")}>
+            <div className="workflow-viggle-material-section">
+              <strong className="workflow-viggle-material-heading">{t("workflow.viggleDrivingVideo")}</strong>
+              {drivingAttachment ? (
+                <div className="workflow-viggle-asset-row">
+                  <span className="workflow-viggle-asset-preview"><video src={drivingAttachment.fileUrl} muted playsInline preload="metadata" /></span>
+                  <span className="workflow-viggle-asset-copy"><strong>{t("workflow.viggleDrivingVideo")}</strong><small title={drivingAttachment.originalName}>{drivingAttachment.originalName}</small></span>
+                </div>
+              ) : <small className="workflow-viggle-missing">{t("workflow.viggleNoDrivingVideo")}</small>}
+            </div>
+            <div className="workflow-viggle-material-section">
+              <strong className="workflow-viggle-material-heading">{t("workflow.viggleCharacters")} ({characterAttachments.length}/10)</strong>
+              {characterAttachments.length ? characterAttachments.map(({ node, attachment }, index) => (
+                <div className="workflow-viggle-asset-row" key={`${node.id}:${attachment.id}`}>
+                  <span className="workflow-viggle-asset-preview"><img src={attachment.fileUrl} alt="" /></span>
+                  <span className="workflow-viggle-asset-copy"><strong>{t("workflow.viggleCharacterIndex", { index: index + 1 })}</strong><small title={attachment.originalName}>{attachment.originalName}</small></span>
+                </div>
+              )) : <small className="workflow-viggle-missing">{t("workflow.viggleNoCharacter")}</small>}
+            </div>
+          </section>
+        )}
+        <section className="workflow-viggle-settings" aria-label={t("workflow.viggleTaskSettings")}>
+          <h3><Icon name="settings-slider" size={17} />{t("workflow.viggleTaskSettings")}</h3>
+          <div className="workflow-viggle-settings-grid">
+            <label className="workflow-viggle-setting-control">
+              <span>{t("workflow.viggleEnhanceMode")}</span>
+              <select
+                className="nodrag nopan"
+                value={enhanceMode}
+                aria-label={t("workflow.viggleEnhanceMode")}
+                onChange={(event) => taskNodeActions?.updateNodeData(id, { viggleEnhanceMode: event.currentTarget.value as "normal" | "planner" | "agent", viggleStatus: "idle", viggleError: undefined })}
+              >
+                <option value="normal">{t("workflow.viggleEnhanceNormal")}</option>
+                <option value="planner">{t("workflow.viggleEnhancePlanner")}</option>
+                <option value="agent">{t("workflow.viggleEnhanceAgent")}</option>
+              </select>
+            </label>
+            <Switch
+              label={`${t("workflow.viggleWatermark")}: ${data.viggleWatermark ? t("workflow.viggleEnabled") : t("workflow.viggleDisabled")}`}
+              checked={Boolean(data.viggleWatermark)}
+              onCheckedChange={(checked) => taskNodeActions?.updateNodeData(id, { viggleWatermark: checked, viggleStatus: "idle", viggleError: undefined })}
+            />
+          </div>
         </section>
-        {cost !== null ? <p className="workflow-node-intro">{t("workflow.viggleCostEstimate", { credits: cost })}</p> : null}
-        {data.viggleJobId ? <p className="workflow-node-intro">{t("workflow.viggleJobId")}: {data.viggleJobId}</p> : null}
-        {data.viggleCostCredits !== undefined ? <p className="workflow-node-intro">{t("workflow.viggleCost", { credits: data.viggleCostCredits })}</p> : null}
-        {errorKey ? <p className="workflow-error" role="alert">{t(errorKey)}</p> : null}
-        <div className="workflow-pixverse-actions">
-          <button className="workflow-replace-button nodrag" type="button" onClick={() => taskNodeActions?.openNodeDetail?.(id)}>{t("drawer.openNodeDetail")}</button>
-          <button className="workflow-replace-button nodrag" type="button" onClick={() => taskNodeActions?.openVigglePresets?.(id)}>{t("presets.manage")}</button>
+        <div className="workflow-viggle-cost-estimate">
+          <Icon name="stack" size={17} />
+          <span>{cost !== null ? t("workflow.viggleCostEstimate", { credits: cost }) : t("workflow.viggleCostEstimateUnknown")}</span>
         </div>
+        {data.viggleJobId ? <p className="workflow-node-intro">{t("workflow.viggleJobId")}: {data.viggleJobId}</p> : null}
+        {data.viggleStatus === "completed" && data.viggleCostCredits !== undefined ? <p className="workflow-node-intro">{t("workflow.viggleCost", { credits: data.viggleCostCredits })}</p> : null}
+        {errorKey ? <p className="workflow-error" role="alert">{t(errorKey)}</p> : null}
       </div>
+    </NodeShell>
+  );
+}
+
+function isLocalCompatibleModelEndpoint(value: string): boolean {
+  try {
+    const hostname = new URL(value).hostname.toLowerCase();
+    return hostname === "localhost" || hostname.endsWith(".localhost") || hostname === "127.0.0.1" || hostname === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
+function ModelCallNode({ id, data, selected }: Props): ReactElement {
+  const { t } = useI18n();
+  const projectPath = useScatterStore((state) => state.project?.path);
+  const incomingNodes = useScatterStore(useShallow((state) => state.edges
+    .filter((edge) => edge.target === id && !edge.targetHandle)
+    .map((edge) => state.nodes.find((node) => node.id === edge.source))
+    .filter((node): node is ScatterNode => Boolean(node))));
+  const provider: ModelCallProvider = data.modelProvider || "codex";
+  const apiBaseUrl = data.modelApiBaseUrl || (provider === "anthropic" ? "https://api.anthropic.com/v1" : "https://api.openai.com/v1");
+  const endpointPresets = [
+    { id: "openai", label: "OpenAI", url: "https://api.openai.com/v1" },
+    { id: "deepseek", label: "DeepSeek", url: "https://api.deepseek.com/v1" },
+    { id: "qwen", label: "Qwen / DashScope", url: "https://dashscope.aliyuncs.com/compatible-mode/v1" },
+    { id: "openrouter", label: "OpenRouter", url: "https://openrouter.ai/api/v1" },
+    { id: "siliconflow", label: "SiliconFlow", url: "https://api.siliconflow.cn/v1" },
+    { id: "moonshot", label: "Moonshot AI", url: "https://api.moonshot.cn/v1" },
+    { id: "zhipu", label: "Zhipu AI", url: "https://open.bigmodel.cn/api/paas/v4" },
+    { id: "ollama", label: "Ollama (local)", url: "http://localhost:11434/v1" }
+  ];
+  const [baseUrlDraft, setBaseUrlDraft] = useState(apiBaseUrl);
+  const [models, setModels] = useState<Array<{ id: string; displayName: string; reasoningEfforts?: ModelCallReasoningEffort[] }>>([]);
+  const [catalogError, setCatalogError] = useState<string | undefined>();
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogRevision, setCatalogRevision] = useState(0);
+  const [keyStatus, setKeyStatus] = useState<{ configured: boolean; encryptionAvailable: boolean } | null>(null);
+
+  useEffect(() => setBaseUrlDraft(apiBaseUrl), [apiBaseUrl, provider]);
+  useEffect(() => {
+    let current = true;
+    if (provider === "codex") {
+      setKeyStatus(null);
+      return () => { current = false; };
+    }
+    setKeyStatus(null);
+    void window.scatter.getModelProviderKeyStatus(provider).then((status) => {
+      if (current) setKeyStatus(status);
+    }).catch(() => {
+      if (current) setKeyStatus({ configured: false, encryptionAvailable: false });
+    });
+    return () => { current = false; };
+  }, [provider]);
+  useEffect(() => {
+    let current = true;
+    setCatalogLoading(true);
+    setCatalogError(undefined);
+    void window.scatter.getModelCallCatalog({ provider, baseUrl: apiBaseUrl }).then((result) => {
+      if (!current) return;
+      setModels(result.models);
+      setCatalogError(result.error);
+      if (result.models.length && !result.models.some((model) => model.id === data.modelName)) {
+        taskNodeActions?.updateNodeData(id, { modelName: result.models[0].id });
+      }
+    }).catch(() => {
+      if (current) {
+        setModels([]);
+        setCatalogError("request-failed");
+      }
+    }).finally(() => {
+      if (current) setCatalogLoading(false);
+    });
+    return () => { current = false; };
+  }, [apiBaseUrl, catalogRevision, data.modelName, id, provider]);
+
+  const textInputs = incomingNodes.flatMap((node) => {
+    if (node.data.nodeKind === "media-reference" || node.data.nodeKind === "image-reference" || node.data.nodeKind === "video-reference") return [];
+    const content = node.data.nodeKind === "model-call"
+      ? node.data.modelOutputText?.trim() || ""
+      : node.data.nodeKind === "generic-prompt"
+        ? node.data.genericPromptText?.trim() || node.data.body?.trim() || ""
+        : node.data.nodeKind === "replication-analysis" || node.data.nodeKind === "replication-comparison"
+          ? node.data.replicationOutputText?.trim() || node.data.body?.trim() || ""
+          : node.data.nodeKind === "replication-section"
+            ? node.data.replicationCategoryFields?.map((field) => `【${field.title}】\n${field.body}`).join("\n\n") || node.data.body?.trim() || ""
+            : node.data.body?.trim() || "";
+    return content ? [{ title: node.data.title, content }] : [];
+  });
+  const prompt = textInputs.map((input) => `【${input.title}】\n${input.content}`).join("\n\n");
+  const imageInputs = incomingNodes.flatMap((node) => node.data.attachments
+    .filter((attachment) => attachment.kind === "image")
+    .map((attachment) => ({ nodeId: node.id, attachmentId: attachment.id, title: attachment.originalName })));
+  const selectedModel = models.find((model) => model.id === data.modelName);
+  const efforts = selectedModel?.reasoningEfforts?.length
+    ? selectedModel.reasoningEfforts
+    : ["low", "medium", "high", "xhigh", "max", "ultra"] as ModelCallReasoningEffort[];
+  const effortLabels: Record<ModelCallReasoningEffort, string> = {
+    low: t("workflow.modelCallEffort.low"),
+    medium: t("workflow.modelCallEffort.medium"),
+    high: t("workflow.modelCallEffort.high"),
+    xhigh: t("workflow.modelCallEffort.xhigh"),
+    max: t("workflow.modelCallEffort.max"),
+    ultra: t("workflow.modelCallEffort.ultra")
+  };
+  const status = data.modelStatus === "running" ? t("workflow.modelCallRunning")
+    : data.modelStatus === "completed" ? t("workflow.modelCallCompleted")
+      : data.modelStatus === "error" ? t("workflow.modelCallFailed") : undefined;
+  const catalogErrorText = catalogError === "key-not-configured" ? t("workflow.modelCallKeyMissing")
+    : catalogError === "bridge-unavailable" ? t("workflow.modelCallBridgeUnavailable")
+      : catalogError === "invalid-base-url" ? t("workflow.modelCallInvalidBaseUrl")
+        : catalogError ? t("workflow.modelCallModelsFailed") : "";
+  const errorText = data.modelError ? (() => {
+    switch (data.modelError) {
+      case "key-not-configured": return t("workflow.modelCallKeyMissing");
+      case "encryption-unavailable": return t("workflow.modelCallKeyStorageUnavailable");
+      case "auth-failed": return t("workflow.modelCallAuthFailed");
+      case "rate-limited": return t("workflow.modelCallRateLimited");
+      case "model-unavailable": return t("workflow.modelCallModelUnavailable");
+      case "service-error": return t("workflow.modelCallServiceError");
+      case "timeout": return t("workflow.modelCallTimeout");
+      case "empty-response": return t("workflow.modelCallEmptyResponse");
+      case "bridge-unavailable": return t("workflow.modelCallBridgeUnavailable");
+      default: return t("workflow.modelCallFailed");
+    }
+  })() : "";
+
+  return (
+    <NodeShell
+      id={id}
+      data={data}
+      selected={selected}
+      icon="ai-model"
+      status={status}
+      isRunning={data.modelStatus === "running"}
+      onRun={() => void taskNodeActions?.runModelCallNode?.(id)}
+      runDisabled={data.modelStatus === "running" || catalogLoading || !data.modelName || (!prompt && imageInputs.length === 0)}
+      runLabel={t("workflow.modelCallRun")}
+    >
+      <div className="model-call-node-content nodrag">
+        <div className="model-call-section-heading">
+          <strong>{t("workflow.modelCallConfiguration")}</strong>
+          <span>{provider === "codex" ? t("workflow.modelCallProvider.codex") : provider === "gemini" ? t("workflow.modelCallProvider.gemini") : provider === "anthropic" ? t("workflow.modelCallProvider.anthropic") : t("workflow.modelCallProvider.compatible")}</span>
+        </div>
+        <label className="model-call-control">
+          <span>{t("workflow.modelCallProvider")}</span>
+          <select className="nodrag" value={provider} onChange={(event) => {
+            const nextProvider = event.currentTarget.value as ModelCallProvider;
+            taskNodeActions?.updateNodeData(id, {
+              modelProvider: nextProvider,
+              ...(nextProvider === "anthropic" ? { modelApiBaseUrl: "https://api.anthropic.com/v1" } : nextProvider === "openai-compatible" ? { modelApiBaseUrl: "https://api.openai.com/v1" } : {}),
+              modelName: "",
+              modelStatus: "idle",
+              modelError: undefined
+            });
+          }}>
+            <option value="codex">{t("workflow.modelCallProvider.codex")}</option>
+            <option value="gemini">{t("workflow.modelCallProvider.gemini")}</option>
+            <option value="openai-compatible">{t("workflow.modelCallProvider.compatible")}</option>
+            <option value="anthropic">{t("workflow.modelCallProvider.anthropic")}</option>
+          </select>
+        </label>
+        {provider === "openai-compatible" ? (
+          <>
+            <label className="model-call-control">
+              <span>{t("workflow.modelCallProviderPreset")}</span>
+              <select className="nodrag" value={endpointPresets.find((preset) => preset.url === apiBaseUrl)?.id || "custom"} onChange={(event) => {
+                const preset = endpointPresets.find((item) => item.id === event.currentTarget.value);
+                if (!preset) return;
+                setBaseUrlDraft(preset.url);
+                taskNodeActions?.updateNodeData(id, { modelApiBaseUrl: preset.url, modelName: "", modelStatus: "idle" });
+              }}>
+                {endpointPresets.map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
+                <option value="custom">{t("workflow.modelCallCustomEndpoint")}</option>
+              </select>
+            </label>
+            <label className="model-call-control model-call-base-url">
+              <span>{t("workflow.modelCallBaseUrl")}</span>
+              <input className="nodrag" value={baseUrlDraft} placeholder="https://api.openai.com/v1" onChange={(event) => setBaseUrlDraft(event.currentTarget.value)} onBlur={() => taskNodeActions?.updateNodeData(id, { modelApiBaseUrl: baseUrlDraft.trim(), modelName: "", modelStatus: "idle" })} />
+            </label>
+          </>
+        ) : null}
+        {provider === "anthropic" ? (
+          <label className="model-call-control model-call-base-url">
+            <span>{t("workflow.modelCallBaseUrl")}</span>
+            <input className="nodrag" value={baseUrlDraft} placeholder="https://api.anthropic.com/v1" onChange={(event) => setBaseUrlDraft(event.currentTarget.value)} onBlur={() => taskNodeActions?.updateNodeData(id, { modelApiBaseUrl: baseUrlDraft.trim(), modelName: "", modelStatus: "idle" })} />
+          </label>
+        ) : null}
+        <label className="model-call-control">
+          <span>{t("workflow.modelCallModel")}</span>
+          <select className="nodrag" value={data.modelName || ""} disabled={catalogLoading || models.length === 0} onChange={(event) => taskNodeActions?.updateNodeData(id, { modelName: event.currentTarget.value, modelStatus: "idle", modelError: undefined, modelErrorDetail: undefined })}>
+            {!models.length ? <option value="">{catalogLoading ? t("workflow.modelCallModelsLoading") : t("workflow.modelCallModelsUnavailable")}</option> : null}
+            {models.map((model) => <option key={model.id} value={model.id}>{model.displayName}</option>)}
+          </select>
+          <IconButton className="model-call-refresh nodrag" filled={false} icon="arrow-rotate-cw" size="sm" aria-label={t("workflow.modelCallRefreshModels")} title={t("workflow.modelCallRefreshModels")} loading={catalogLoading} onClick={() => setCatalogRevision((revision) => revision + 1)} disabled={catalogLoading} />
+        </label>
+        {provider === "codex" ? (
+          <>
+            <label className="model-call-control">
+              <span>{t("workflow.modelCallReasoning")}</span>
+              <select className="nodrag" value={data.modelEffort || "xhigh"} onChange={(event) => taskNodeActions?.updateNodeData(id, { modelEffort: event.currentTarget.value as ModelCallReasoningEffort })}>
+                {efforts.map((effort) => <option key={effort} value={effort}>{effortLabels[effort]}</option>)}
+              </select>
+            </label>
+            <div className="model-call-plan-mode"><Switch checked={Boolean(data.planMode)} label={t("task.planMode")} onCheckedChange={(checked) => taskNodeActions?.updateNodeData(id, { planMode: checked })} /></div>
+          </>
+        ) : null}
+        {provider !== "codex" ? (
+          <section className="model-call-key-section">
+            <div className="model-call-key-heading"><span>{t("workflow.modelCallApiKey")}</span><small>{keyStatus?.configured ? t("workflow.modelCallKeyConfigured") : provider === "openai-compatible" && isLocalCompatibleModelEndpoint(apiBaseUrl) ? t("workflow.modelCallKeyOptionalLocal") : t("workflow.modelCallKeyMissing")}</small></div>
+            <small className="model-call-settings-hint">{t("workflow.modelCallKeySettingsHint")}</small>
+            {keyStatus && !keyStatus.encryptionAvailable ? <small className="model-call-error">{t("workflow.modelCallKeyStorageUnavailable")}</small> : null}
+          </section>
+        ) : null}
+        <div className="model-call-skills"><span>{t("workflow.modelCallSkills")}</span><TaskSkillPicker nodeId={id} selectedSkills={data.skills || []} /></div>
+        <section className="model-call-inputs">
+          <strong>{t("workflow.modelCallInputs")}</strong>
+          {!incomingNodes.length ? <span className="model-call-empty">{t("workflow.modelCallConnectHint")}</span> : incomingNodes.map((node) => <div className="model-call-input-chip" key={node.id}><span>{node.data.title}</span><small>{node.data.attachments.some((attachment) => attachment.kind === "image") ? t("workflow.modelCallImageInput") : t("workflow.modelCallTextInput")}</small></div>)}
+          {catalogErrorText ? <small className="model-call-error">{catalogErrorText}</small> : null}
+        </section>
+        {errorText ? <p className="model-call-error">{errorText}</p> : null}
+        {data.modelStatus === "error" && data.modelErrorDetail ? <p className="model-call-error-detail" role="status">{data.modelErrorDetail}</p> : null}
+      </div>
+    </NodeShell>
+  );
+}
+
+function ModelCallOutputNode({ id, data, selected }: Props): ReactElement {
+  const { t } = useI18n();
+  const [copied, setCopied] = useState(false);
+  const output = data.body || "";
+  const copyOutput = async (): Promise<void> => {
+    if (!output.trim()) return;
+    try {
+      await navigator.clipboard.writeText(output);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1200);
+    } catch {
+      setCopied(false);
+    }
+  };
+  return (
+    <NodeShell id={id} data={data} selected={selected} icon="file-presentation" status={output.trim() ? t("workflow.modelCallOutputReadyStatus") : t("workflow.modelCallOutputNoResult")}>
+      <section className="text-output-content nodrag">
+        <div className="text-output-heading">
+          <strong>{t("workflow.modelCallOutput")}</strong>
+          <TooltipAnchor className="nodrag" label={copied ? t("task.copiedText") : t("task.copyText")}>
+            <IconButton className="nodrag" filled={false} icon={copied ? "check-md" : "copy"} size="sm" aria-label={copied ? t("task.copiedText") : t("task.copyText")} disabled={!output.trim()} onClick={() => void copyOutput()} />
+          </TooltipAnchor>
+        </div>
+        {output.trim() ? <pre>{output}</pre> : <p>{t("workflow.modelCallOutputWaiting")}</p>}
+      </section>
     </NodeShell>
   );
 }
@@ -1153,17 +2046,388 @@ function RoleBindingNode({ id, data, selected }: Props): ReactElement {
   return <NodeShell id={id} data={data} selected={selected} icon="members"><p className="workflow-node-intro">{t("workflow.roleIntro")}</p><div className="workflow-role-fields"><label>{t("workflow.roleName")}<input className="nodrag" value={data.title} onChange={(event) => taskNodeActions?.updateNodeData(id, { title: event.currentTarget.value })} /></label><label className="workflow-field-row"><Handle type="target" position={Position.Left} id="field:appearance" className="workflow-field-handle workflow-field-handle-left" />{t("workflow.appearance")}<input className="nodrag" value={data.referenceFields?.appearance || t("workflow.followTarget")} onChange={(event) => taskNodeActions?.updateNodeData(id, { referenceFields: { ...(data.referenceFields || {}), appearance: event.currentTarget.value } })} /><Handle type="source" position={Position.Right} id="field:appearance" className="workflow-field-handle workflow-field-handle-right" /></label><label className="workflow-field-row"><Handle type="target" position={Position.Left} id="field:outfit" className="workflow-field-handle workflow-field-handle-left" />{t("workflow.outfit")}<input className="nodrag" value={data.referenceFields?.outfit || t("workflow.followTarget")} onChange={(event) => taskNodeActions?.updateNodeData(id, { referenceFields: { ...(data.referenceFields || {}), outfit: event.currentTarget.value } })} /><Handle type="source" position={Position.Right} id="field:outfit" className="workflow-field-handle workflow-field-handle-right" /></label></div></NodeShell>;
 }
 
+const viggleSwapDemoStages: ViggleSwapDemoStage[] = ["three-view", "source-frame", "replaced-frame", "animate"];
+
+function promptTextOf(node: ScatterNode | undefined): string {
+  if (!node) return "";
+  if (node.data.nodeKind === "model-call") return node.data.modelOutputText?.trim() || node.data.body?.trim() || "";
+  if (node.data.nodeKind === "generic-prompt") return node.data.genericPromptText?.trim() || node.data.body?.trim() || "";
+  return node.data.body?.trim() || "";
+}
+
+function ViggleImageGenerationNode({ id, data, selected }: Props): ReactElement {
+  const { t } = useI18n();
+  const [clockNow, setClockNow] = useState(Date.now());
+  const promptSources = useConnectedSourceNodesForHandle(id, "prompt");
+  const referenceSources = useConnectedSourceNodesForHandle(id, "reference-image");
+  const promptSource = promptSources[promptSources.length - 1];
+  const connectedPrompt = promptTextOf(promptSource);
+  const prompt = connectedPrompt || data.viggleImagePrompt?.trim() || "";
+  const imageReferences = referenceSources.flatMap((source) => source.data.attachments
+    .filter((attachment) => mediaKindOfAttachment(attachment) === "image")
+    .map((attachment) => ({ source, attachment })));
+  const running = data.viggleImageStatus === "running";
+  const phase = data.viggleImageProgressPhase;
+  const progressPercent = viggleProgressPercent(data.viggleImageProgressPercent);
+  const estimatedCost = viggleImageCostCredits(data.viggleImageResolution);
+  const status = running
+    ? t(phase ? `workflow.viggleProgress.${phase}` as "workflow.viggleProgress.preparing" : "workflow.viggleRunning")
+    : data.viggleImageStatus === "completed" ? t("workflow.viggleImageCompleted")
+      : data.viggleImageStatus === "error" ? data.viggleImageError === "workflow-stopped" ? t("workflow.viggleImageCancelled") : t("workflow.viggleImageFailed")
+        : t("workflow.viggleImageReady");
+  const records = data.viggleImageRunHistory || [];
+  useEffect(() => {
+    if (!running) return undefined;
+    setClockNow(Date.now());
+    const timer = window.setInterval(() => setClockNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [data.viggleImageRunStartedAt, running]);
+  const addInput = (handle: "prompt" | "reference-image"): void => taskNodeActions?.createConnectedNode(id, "left", handle);
+  const inputHandle = (handle: "prompt" | "reference-image", label: string, connected: boolean, disabled = false): ReactElement => (
+    <Handle type="target" position={Position.Left} id={handle} className="node-handle workflow-viggle-image-handle" isConnectableEnd={!disabled}>
+      {connected ? <span className="node-edge-cap" aria-hidden="true" /> : null}
+      {!disabled ? <button className="node-connect-button" type="button" aria-label={label} onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => {
+        event.stopPropagation();
+        addInput(handle);
+      }}><Icon name="plus-lg" size={16} /></button> : null}
+    </Handle>
+  );
+
+  return (
+    <NodeShell id={id} data={data} selected={selected} icon="image-square" status={status} onRun={() => void taskNodeActions?.runViggleImageGeneration?.(id)} runDisabled={running || !prompt || imageReferences.length === 0 || imageReferences.length > 8} hideDefaultInput>
+      <div className="workflow-viggle-image-content nodrag">
+        <div className="workflow-viggle-image-row">
+          {inputHandle("prompt", t("workflow.viggleImagePromptInput"), Boolean(promptSource))}
+          <strong>{t("workflow.viggleImagePromptInput")}</strong>
+          {promptSource ? <span title={connectedPrompt}>{promptSource.data.title || t("workflow.viggleImageConnectedPrompt")}</span> : <span>{t("workflow.viggleImageInlinePrompt")}</span>}
+        </div>
+        <label className="workflow-viggle-image-prompt">
+          <textarea
+            className="nodrag"
+            rows={4}
+            value={connectedPrompt || data.viggleImagePrompt || ""}
+            readOnly={Boolean(connectedPrompt)}
+            disabled={running}
+            placeholder={t("workflow.viggleImagePromptPlaceholder")}
+            onChange={(event) => taskNodeActions?.updateNodeData(id, { viggleImagePrompt: event.currentTarget.value })}
+          />
+        </label>
+        <div className="workflow-viggle-image-row">
+          {inputHandle("reference-image", t("workflow.viggleImageReferences"), imageReferences.length > 0, imageReferences.length >= 8)}
+          <strong>{t("workflow.viggleImageReferences")}</strong>
+          <span>{t("workflow.viggleImageReferenceCount", { count: imageReferences.length })}</span>
+        </div>
+        {imageReferences.length ? (
+          <ul className="workflow-viggle-image-reference-list">
+            {imageReferences.map(({ source, attachment }, index) => (
+              <li key={`${source.id}-${attachment.id}`}>
+                <span>{index + 1}</span>
+                <strong title={attachment.originalName}>{attachment.originalName}</strong>
+                <button type="button" aria-label={t("workflow.viggleImageRemoveReference", { name: attachment.originalName })} onClick={() => taskNodeActions?.unlinkReference(id, source.id)}><Icon name="close" size={13} /></button>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="workflow-viggle-image-empty">{t("workflow.viggleImageConnectReference")}</p>}
+        <div className="workflow-viggle-image-settings">
+          <label><span>{t("workflow.viggleImageAspectRatio")}</span>
+            <select className="nodrag" value={data.viggleImageAspectRatio || "1:1"} disabled={running} onChange={(event) => taskNodeActions?.updateNodeData(id, { viggleImageAspectRatio: event.currentTarget.value as ScatterNodeData["viggleImageAspectRatio"] })}>
+              {["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"].map((ratio) => <option key={ratio} value={ratio}>{ratio}</option>)}
+            </select>
+          </label>
+          <label><span>{t("workflow.viggleImageResolution")}</span>
+            <select className="nodrag" value={data.viggleImageResolution || "1K"} disabled={running} onChange={(event) => taskNodeActions?.updateNodeData(id, { viggleImageResolution: event.currentTarget.value as "1K" | "2K" })}>
+              <option value="1K">1K</option><option value="2K">2K</option>
+            </select>
+          </label>
+        </div>
+        {running ? <section className="workflow-viggle-progress" role="status" aria-live="polite">
+          <div className="workflow-viggle-progress-copy">
+            <strong>{phase ? t(`workflow.viggleProgress.${phase}` as "workflow.viggleProgress.preparing") : t("workflow.viggleImageRunning")}</strong>
+            <span>{data.viggleImageRunStartedAt ? t("workflow.viggleElapsed", { time: formatElapsedTime(clockNow - data.viggleImageRunStartedAt) }) : ""}</span>
+          </div>
+          <div className="workflow-viggle-progress-track" aria-hidden="true">
+            <span style={progressPercent !== undefined ? { width: `${progressPercent}%`, animation: "none" } : undefined} />
+          </div>
+          {progressPercent !== undefined ? <small>{t("workflow.viggleReportedProgress", { progress: progressPercent })}</small> : null}
+          {data.viggleImageServiceStatus ? <small>{t("workflow.viggleServiceStatus", { status: data.viggleImageServiceStatus })}</small> : null}
+          {typeof data.viggleImageQueuePosition === "number" ? <small>{t("workflow.viggleQueuePosition", { position: data.viggleImageQueuePosition })}</small> : null}
+          {typeof data.viggleImageEstimatedWaitSeconds === "number" ? <small>{t("workflow.viggleEstimatedWait", { time: formatElapsedTime(data.viggleImageEstimatedWaitSeconds * 1000) })} · {t("workflow.viggleEstimatedFinish", { time: new Date(Date.now() + data.viggleImageEstimatedWaitSeconds * 1000).toLocaleTimeString() })}</small> : null}
+          {data.viggleImageJobId ? <code className="workflow-viggle-job-id">{t("workflow.viggleJobId")}: {data.viggleImageJobId}</code> : null}
+          {phase === "preparing" && !data.viggleImageJobId ? <button className="workflow-viggle-cancel-preparation" type="button" onPointerDown={(event) => event.stopPropagation()} onClick={(event) => {
+            event.stopPropagation();
+            taskNodeActions?.stopViggleImageGeneration?.(id);
+          }}>{t("workflow.viggleCancelPreparation")}</button> : null}
+          {phase === "preparing" && !data.viggleImageJobId ? <small>{t("workflow.viggleAutoCancelNote")}</small> : null}
+        </section> : <div className="workflow-viggle-cost-estimate"><Icon name="stack" size={16} /><span>{t("workflow.viggleCostEstimate", { credits: estimatedCost })}</span></div>}
+        {data.viggleImageJobId ? <code>{t("workflow.viggleJobId")}: {data.viggleImageJobId}</code> : null}
+        {data.viggleImageError ? <small className="workflow-error">{t(`workflow.viggleSwapDemoError.${data.viggleImageError}` as "workflow.viggleSwapDemoError.request-failed")}</small> : null}
+        {records.length ? (
+          <details className="workflow-viggle-image-records">
+            <summary>{t("workflow.viggleImageRunRecords", { count: records.length })}</summary>
+            {records.slice().reverse().map((record) => (
+              <details key={record.runId}>
+                <summary>{record.jobId || record.runId} · {t(record.status === "ready" ? "workflow.viggleImageCompleted" : record.status === "cancelled" ? "workflow.viggleTraceStatus.cancelled" : record.status === "failed" ? "workflow.viggleImageFailed" : "workflow.viggleRunning")}</summary>
+                <pre>{JSON.stringify({ prompt: record.generationSnapshot?.prompt, request: record.request, responses: record.responses, error: record.error }, null, 2)}</pre>
+              </details>
+            ))}
+          </details>
+        ) : null}
+        <small className="workflow-viggle-image-model">{t("workflow.viggleImageModelLabel")}</small>
+      </div>
+    </NodeShell>
+  );
+}
+
+function ViggleSwapDemoNode({ id, data, selected }: Props): ReactElement {
+  const { t } = useI18n();
+  const sources = useConnectedSourcesByHandle(id);
+  const getSource = (handleId: string): ScatterNode | undefined => sources.get(handleId);
+  const triPrompt = getSource("tri-view-prompt");
+  const photo = getSource("person-photo");
+  const keyframePrompt = getSource("keyframe-prompt");
+  const sourceVideo = getSource("source-video");
+  const triPromptText = promptTextOf(triPrompt);
+  const keyframePromptText = promptTextOf(keyframePrompt);
+  const inputs = [
+    { handle: "tri-view-prompt", label: t("workflow.viggleSwapDemoInput.three-view-prompt"), value: triPromptText.slice(0, 54) },
+    { handle: "person-photo", label: t("workflow.viggleSwapDemoInput.person-photo"), value: photo?.data.attachments.find((item) => item.kind === "image")?.originalName || "" },
+    { handle: "keyframe-prompt", label: t("workflow.viggleSwapDemoInput.keyframe-prompt"), value: keyframePromptText.slice(0, 54) },
+    { handle: "source-video", label: t("workflow.viggleSwapDemoInput.source-video"), value: sourceVideo?.data.attachments.find((item) => item.kind === "video")?.originalName || "" }
+  ];
+  const stage = data.viggleSwapDemoStage || "three-view";
+  const stageIndex = Math.max(0, viggleSwapDemoStages.indexOf(stage));
+  const running = data.viggleSwapDemoStatus === "running";
+  const readyInputs = Boolean(triPromptText && keyframePromptText
+    && photo?.data.attachments.some((item) => item.kind === "image")
+    && sourceVideo?.data.attachments.some((item) => item.kind === "video"));
+  const phaseLabel = data.viggleSwapDemoPhase
+    ? t(`workflow.viggleSwapDemoPhase.${data.viggleSwapDemoPhase}` as "workflow.viggleSwapDemoPhase.preparing")
+    : "";
+  const stageLabel = t(`workflow.viggleSwapDemoStage.${stage}` as "workflow.viggleSwapDemoStage.three-view");
+  const runLabel = data.viggleSwapDemoStatus === "stopped"
+    ? t("workflow.viggleSwapDemoResume")
+    : data.viggleSwapDemoStatus === "idle" || data.viggleSwapDemoStatus === "error"
+      ? t("workflow.viggleSwapDemoStart", { stage: stageLabel })
+      : t("workflow.viggleSwapDemoContinue", { stage: stageLabel });
+  const status = running
+    ? `${phaseLabel || t("workflow.viggleSwapDemoRunning")} · ${stageLabel}`
+    : data.viggleSwapDemoStatus === "completed" ? t("workflow.viggleSwapDemoCompleted")
+      : data.viggleSwapDemoStatus === "stopped" ? t("workflow.viggleSwapDemoStopped")
+        : data.viggleSwapDemoStatus === "review" ? t("workflow.viggleSwapDemoReview")
+          : data.viggleSwapDemoStatus === "error" ? t("workflow.viggleSwapDemoFailed") : t("workflow.viggleSwapDemoReady");
+  const videoDuration = sourceVideo?.data.attachments.find((item) => item.kind === "video")?.durationMs;
+  const mode = data.viggleSwapDemoEnhanceMode || "normal";
+  const rate = mode === "normal" ? 1 : mode === "agent" ? 10 : 5;
+  const estimatedCredits = typeof videoDuration === "number" ? Math.max(1, Math.ceil(videoDuration / 1000)) * rate : undefined;
+  const records = data.viggleSwapDemoRecords || [];
+
+  return (
+    <NodeShell id={id} data={data} selected={selected} icon="video" status={status} onRun={() => void taskNodeActions?.runViggleSwapDemo?.(id)} runDisabled={running || !readyInputs || data.viggleSwapDemoStatus === "completed"} runLabel={runLabel} hideDefaultInput>
+      <div className="workflow-swap-demo-content nodrag">
+        <section className="workflow-swap-demo-inputs" aria-label={t("workflow.viggleSwapDemoInputs")}>
+          {inputs.map((item) => (
+            <div className={`workflow-swap-demo-input ${item.value ? "is-connected" : "is-missing"}`} key={item.handle}>
+              <Handle type="target" position={Position.Left} id={item.handle} className="node-handle workflow-swap-demo-input-handle" style={{ left: -24, top: "50%", transform: "translate(-50%, -50%)" }}>
+                {sources.get(item.handle)
+                  ? <span className="node-edge-cap" aria-hidden="true" />
+                  : <button className="node-connect-button" type="button" aria-label={item.label} onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => {
+                    event.stopPropagation();
+                    taskNodeActions?.createConnectedNode(id, "left", item.handle);
+                  }}><Icon name="plus-lg" size={16} /></button>}
+              </Handle>
+              <span>{item.label}</span>
+              <strong title={item.value || t("workflow.viggleSwapDemoMissing")}>{item.value || t("workflow.viggleSwapDemoMissing")}</strong>
+            </div>
+          ))}
+        </section>
+        <section className="workflow-swap-demo-current">
+          <div className="workflow-swap-demo-stepline">
+            <span>{t("workflow.viggleSwapDemoStep", { current: stageIndex + 1, total: 4 })}</span>
+            {typeof data.viggleSwapDemoPercent === "number" ? <span>{Math.round(data.viggleSwapDemoPercent)}%</span> : null}
+          </div>
+          <strong>{stageLabel}</strong>
+          {data.viggleSwapDemoJobId ? <code>{t("workflow.viggleJobId")}: {data.viggleSwapDemoJobId}</code> : null}
+          {stage === "animate" && estimatedCredits ? <small>{t("workflow.viggleSwapDemoCost", { credits: estimatedCredits })}</small> : null}
+          {stage === "three-view" || stage === "replaced-frame" ? <small>{t("workflow.viggleSwapDemoImageCost")}</small> : null}
+          {stage === "source-frame" ? <small>{t("workflow.viggleSwapDemoLocalCost")}</small> : null}
+          {stage === "animate" ? (
+            <>
+              <label className="workflow-swap-demo-mode">
+                <span>{t("workflow.viggleEnhanceMode")}</span>
+                <select className="nodrag" value={mode} disabled={running} onChange={(event) => taskNodeActions?.updateNodeData(id, { viggleSwapDemoEnhanceMode: event.currentTarget.value as "normal" | "planner" | "agent" })}>
+                  <option value="normal">{t("workflow.viggleEnhanceNormal")} · {t("workflow.viggleEnhanceNormalHint")}</option>
+                  <option value="planner">{t("workflow.viggleEnhancePlanner")} · {t("workflow.viggleEnhancePlannerHint")}</option>
+                  <option value="agent">{t("workflow.viggleEnhanceAgent")} · {t("workflow.viggleEnhanceAgentHint")}</option>
+                </select>
+              </label>
+              <label className="workflow-swap-demo-animate-prompt">
+                <span>{t("workflow.viggleSwapDemoAnimatePrompt")}</span>
+                <textarea
+                  className="nodrag"
+                  rows={3}
+                  value={data.viggleSwapDemoAnimatePrompt || ""}
+                  disabled={running}
+                  placeholder={t("workflow.viggleSwapDemoAnimatePromptPlaceholder")}
+                  onChange={(event) => taskNodeActions?.updateNodeData(id, { viggleSwapDemoAnimatePrompt: event.currentTarget.value })}
+                />
+                <small>{t("workflow.viggleSwapDemoAnimatePromptHint")}</small>
+              </label>
+            </>
+          ) : null}
+          {data.viggleSwapDemoStopRequested ? <small className="workflow-swap-demo-stop-note">{t("workflow.viggleSwapDemoStopAfterCurrent")}</small> : null}
+          {data.viggleSwapDemoError ? <small className="workflow-error">{t(`workflow.viggleSwapDemoError.${data.viggleSwapDemoError}` as "workflow.viggleSwapDemoError.request-failed")}</small> : null}
+        </section>
+        {records.length ? (
+          <details className="workflow-swap-demo-records">
+            <summary>{t("workflow.viggleSwapDemoRecords", { count: records.length })}</summary>
+            {records.slice().reverse().map((record, index) => (
+              <details key={`${record.createdAt}-${index}`}>
+                <summary>{t(`workflow.viggleSwapDemoStage.${record.stage}` as "workflow.viggleSwapDemoStage.three-view")} · {record.jobId || t("workflow.viggleSwapDemoLocal")}</summary>
+                <pre>{JSON.stringify({ prompt: record.prompt, request: record.request, response: record.response, error: record.error }, null, 2)}</pre>
+              </details>
+            ))}
+          </details>
+        ) : null}
+        {data.viggleSwapDemoStatus !== "completed" ? (
+          <button className="workflow-swap-demo-stop" type="button" disabled={data.viggleSwapDemoStatus === "stopped" && !running} onClick={() => taskNodeActions?.stopViggleSwapDemo?.(id)}>
+            {running ? t("workflow.viggleSwapDemoStopAfterCurrentButton") : t("workflow.viggleSwapDemoStop")}
+          </button>
+        ) : null}
+        <p className="workflow-swap-demo-notice">{t("workflow.viggleSwapDemoCancelLimit")}</p>
+      </div>
+    </NodeShell>
+  );
+}
+
+function ViggleSwapDemo2Node({ id, data, selected }: Props): ReactElement {
+  const { t } = useI18n();
+  const sources = useConnectedSourcesByHandle(id);
+  const frameNode = sources.get("replaced-frame");
+  const videoNode = sources.get("source-video");
+  const frame = frameNode?.data.attachments.find((attachment) => attachment.kind === "image");
+  const video = videoNode?.data.attachments.find((attachment) => attachment.kind === "video");
+  const running = data.viggleSwapDemo2Status === "running";
+  const readyInputs = Boolean(frame && video);
+  const mode = data.viggleSwapDemo2EnhanceMode || "normal";
+  const phaseLabel = data.viggleSwapDemo2Phase
+    ? t(`workflow.viggleSwapDemoPhase.${data.viggleSwapDemo2Phase}` as "workflow.viggleSwapDemoPhase.preparing")
+    : "";
+  const status = running
+    ? `${phaseLabel || t("workflow.viggleSwapDemo2Running")}`
+    : data.viggleSwapDemo2Status === "completed" ? t("workflow.viggleSwapDemo2Completed")
+      : data.viggleSwapDemo2Status === "error" ? t("workflow.viggleSwapDemo2Failed")
+        : !readyInputs ? t("workflow.viggleSwapDemo2InputsPending") : t("workflow.viggleSwapDemo2Ready");
+  const inputs = [
+    { handle: "replaced-frame", label: t("workflow.viggleSwapDemo2Input.frame"), node: frameNode, attachment: frame },
+    { handle: "source-video", label: t("workflow.viggleSwapDemo2Input.video"), node: videoNode, attachment: video }
+  ];
+
+  return (
+    <NodeShell id={id} data={data} selected={selected} icon="video" status={status} onRun={() => void taskNodeActions?.runViggleSwapDemo2?.(id)} runDisabled={running || !readyInputs} runLabel={t("workflow.viggleSwapDemo2Run")} hideDefaultInput>
+      <div className="workflow-swap-demo-content nodrag">
+        <section className="workflow-swap-demo-inputs" aria-label={t("workflow.viggleSwapDemo2Inputs")}>
+          {inputs.map((item) => (
+            <div className={`workflow-swap-demo-input ${item.attachment ? "is-connected" : "is-missing"}`} key={item.handle}>
+              <Handle type="target" position={Position.Left} id={item.handle} className="node-handle workflow-swap-demo-input-handle" style={{ left: -24, top: "50%", transform: "translate(-50%, -50%)" }}>
+                {item.node
+                  ? <span className="node-edge-cap" aria-hidden="true" />
+                  : <button className="node-connect-button" type="button" aria-label={item.label} onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()} onClick={(event) => {
+                    event.stopPropagation();
+                    taskNodeActions?.createConnectedNode(id, "left", item.handle);
+                  }}><Icon name="plus-lg" size={16} /></button>}
+              </Handle>
+              <span>{item.label}</span>
+              <ConnectedMediaCard attachment={item.attachment} label={item.attachment ? item.label : t("workflow.viggleSwapDemo2InputsPending")} />
+            </div>
+          ))}
+        </section>
+        <section className="workflow-swap-demo-current">
+          <strong>{t("workflow.viggleSwapDemo2DirectAction")}</strong>
+          <small>{t("workflow.viggleSwapDemo2DirectHelp")}</small>
+          <label className="workflow-swap-demo-animate-prompt">
+            <span>{t("workflow.viggleSwapDemo2Prompt")}</span>
+            <textarea
+              className="nodrag"
+              rows={3}
+              value={data.viggleSwapDemo2Prompt || ""}
+              disabled={running}
+              placeholder={t("workflow.viggleSwapDemo2PromptPlaceholder")}
+              onChange={(event) => taskNodeActions?.updateNodeData(id, { viggleSwapDemo2Prompt: event.currentTarget.value })}
+            />
+            <small>{t("workflow.viggleSwapDemo2PromptHint")}</small>
+          </label>
+          {data.viggleSwapDemo2JobId ? <code>{t("workflow.viggleJobId")}: {data.viggleSwapDemo2JobId}</code> : null}
+          <label className="workflow-swap-demo-mode">
+            <span>{t("workflow.viggleEnhanceMode")}</span>
+            <select className="nodrag" value={mode} disabled={running} onChange={(event) => taskNodeActions?.updateNodeData(id, { viggleSwapDemo2EnhanceMode: event.currentTarget.value as "normal" | "planner" | "agent" })}>
+              <option value="normal">{t("workflow.viggleEnhanceNormal")} · {t("workflow.viggleEnhanceNormalHint")}</option>
+              <option value="planner">{t("workflow.viggleEnhancePlanner")} · {t("workflow.viggleEnhancePlannerHint")}</option>
+              <option value="agent">{t("workflow.viggleEnhanceAgent")} · {t("workflow.viggleEnhanceAgentHint")}</option>
+            </select>
+          </label>
+          {data.viggleSwapDemo2Error ? <small className="workflow-error">{t(`workflow.viggleSwapDemoError.${data.viggleSwapDemo2Error}` as "workflow.viggleSwapDemoError.request-failed")}</small> : null}
+        </section>
+        {data.viggleSwapDemo2RequestSnapshot || data.viggleSwapDemo2ResponseSnapshot ? (
+          <details className="workflow-swap-demo-records">
+            <summary>{t("workflow.viggleSwapDemo2RequestResponse")}</summary>
+            <pre>{JSON.stringify({ request: data.viggleSwapDemo2RequestSnapshot, response: data.viggleSwapDemo2ResponseSnapshot }, null, 2)}</pre>
+          </details>
+        ) : null}
+        <p className="workflow-swap-demo-notice">{t("workflow.viggleSwapDemoCancelLimit")}</p>
+      </div>
+    </NodeShell>
+  );
+}
+
+function MultitrackEditorNode({ id, data, selected }: Props): ReactElement {
+  const { t } = useI18n();
+  const sources = useConnectedSourceNodes(id, false);
+  const mediaCount = new Set([
+    ...(data.attachments || []),
+    ...sources.flatMap((source) => source.data.attachments || [])
+  ].filter((attachment) => attachment.kind === "video" || attachment.kind === "audio").map((attachment) => attachment.id)).size;
+  const status = data.timelineStatus === "exporting"
+    ? `${t("workflow.timelineExporting")} ${data.timelineProgress || 0}%`
+    : data.timelineStatus === "completed" ? t("workflow.timelineExportComplete")
+      : data.timelineStatus === "error" ? data.timelineError || t("workflow.timelineExportFailed") : undefined;
+  return (
+    <NodeShell id={id} data={data} selected={selected} icon="video" status={status}>
+      <div className="workflow-node-standard-content multitrack-editor-node-content nodrag">
+        <div className="multitrack-editor-node-summary">
+          <span>{t("workflow.timelineTracks")}</span>
+          <strong>V1 · V2 · A1 · A2 · T1</strong>
+          <small>{t("workflow.timelineMediaCount", { count: mediaCount })}</small>
+        </div>
+        <button className="multitrack-editor-node-open" type="button" onClick={() => taskNodeActions?.openTimelineEditor?.(id)}>
+          {t("workflow.timelineOpenEditor")}
+        </button>
+      </div>
+    </NodeShell>
+  );
+}
+
 function WorkflowNodeComponent(props: Props): ReactElement {
   const kind = props.data.nodeKind || "task";
+  if (kind === "audio-reference") return <AudioReferenceNode {...props} />;
   if (isMediaKind(kind)) return <MediaNode {...props} />;
   if (kind === "replication-analysis" || kind === "replication-comparison") return <ReplicationWorkflowNode {...props} />;
   if (kind === "replication-section") return <ReplicationSectionNode {...props} />;
   if (kind === "replication-scope") return <ReplicationScopeNode {...props} />;
+  if (kind === "model-call") return <ModelCallNode {...props} />;
+  if (kind === "text-output") return <ModelCallOutputNode {...props} />;
   if (kind === "reference-binding") return <ReferenceBindingNode {...props} />;
   if (kind === "role-binding") return <RoleBindingNode {...props} />;
   if (kind === "depth-conversion") return <DepthConversionNode {...props} />;
-  if (kind === "pixverse-generation") return <PixverseGenerationNode {...props} />;
+  if (kind === "video-frame-extract") return <VideoFrameExtractionNode {...props} />;
+  if (kind === "audio-extract") return <AudioExtractionNode {...props} />;
+  if (kind === "video-processing") return <VideoProcessingNode {...props} />;
+  if (kind === "video-first-frame-replace") return <VideoFirstFrameReplaceNode {...props} />;
+  if (isPixverseGenerationKind(kind)) return <PixverseGenerationNode {...props} />;
   if (kind === "viggle-remake") return <ViggleRemakeNode {...props} />;
+  if (kind === "viggle-image-generation") return <ViggleImageGenerationNode {...props} />;
+  if (kind === "viggle-swap-demo") return <ViggleSwapDemoNode {...props} />;
+  if (kind === "viggle-swap-demo2") return <ViggleSwapDemo2Node {...props} />;
+  if (kind === "multitrack-editor") return <MultitrackEditorNode {...props} />;
   return <MediaNode {...props} />;
 }
 

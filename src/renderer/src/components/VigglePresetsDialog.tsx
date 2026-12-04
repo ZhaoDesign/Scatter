@@ -35,33 +35,33 @@ export function VigglePresetsDialog({ open, currentSettings, onOpenChange, onApp
     <RadixDialog.Root open={open} onOpenChange={onOpenChange}>
       <RadixDialog.Portal>
         <RadixDialog.Overlay className="settings-dialog-overlay" />
-        <RadixDialog.Content className="settings-dialog-content" aria-describedby={undefined}>
+        <RadixDialog.Content className="settings-dialog-content presets-dialog" aria-describedby={undefined}>
           <header className="settings-dialog-header">
             <RadixDialog.Title className="settings-dialog-title">{t("presets.title")}</RadixDialog.Title>
             <RadixDialog.Close asChild>
               <IconButton className="settings-dialog-close" filled={false} icon="x" size="sm" aria-label={t("presets.close")} />
             </RadixDialog.Close>
           </header>
-          <div className="settings-dialog-body">
-            <div className="settings-dialog-pixverse-controls">
+          <div className="settings-dialog-body presets-dialog-body">
+            <div className="settings-dialog-pixverse-controls presets-dialog-controls">
               <input className="media-filter-search" value={name} onChange={(e) => setName(e.currentTarget.value)} placeholder={t("presets.namePlaceholder")} aria-label={t("presets.namePlaceholder")} />
               <KitButton filled size="sm" onClick={() => void save()}>{t("presets.saveCurrent")}</KitButton>
             </div>
             {presets.length === 0 ? <p className="empty-copy">{t("presets.empty")}</p> : presets.map((preset) => (
-              <div key={preset.id} className="history-version-row">
-                <div>
+              <article key={preset.id} className="history-version-row preset-version-row">
+                <div className="preset-version-copy">
                   {renamingId === preset.id ? (
                     <input className="media-filter-search" value={renameValue} onChange={(e) => setRenameValue(e.currentTarget.value)} onBlur={() => { void window.scatter.renameVigglePreset(preset.id, renameValue).then(setPresets); setRenamingId(null); }} autoFocus />
                   ) : <strong>{preset.name}</strong>}
-                  <p className="settings-dialog-pixverse-description">{preset.settings.enhanceMode} · {preset.settings.watermark ? t("workflow.viggleWatermark") : ""} {preset.settings.prompt}</p>
+                  <p className="settings-dialog-pixverse-description preset-version-description">{preset.settings.enhanceMode}{preset.settings.watermark ? ` · ${t("workflow.viggleWatermark")}` : ""}{preset.settings.prompt ? ` · ${preset.settings.prompt}` : ""}</p>
                 </div>
-                <div className="settings-dialog-pixverse-actions">
-                  <KitButton filled={false} size="sm" onClick={() => { onApply(preset.settings); onOpenChange(false); }}>{t("presets.apply")}</KitButton>
+                <div className="settings-dialog-pixverse-actions preset-version-actions">
+                  <KitButton filled size="sm" className="preset-action-primary" onClick={() => { onApply(preset.settings); onOpenChange(false); }}>{t("presets.apply")}</KitButton>
                   <KitButton filled={false} size="sm" onClick={() => { onApplyNew(preset.settings); onOpenChange(false); }}>{t("presets.applyNew")}</KitButton>
                   <KitButton filled={false} size="sm" onClick={() => { setRenamingId(preset.id); setRenameValue(preset.name); }}>{t("presets.rename")}</KitButton>
-                  <KitButton filled={false} size="sm" onClick={() => void window.scatter.deleteVigglePreset(preset.id).then(setPresets)}>{t("presets.delete")}</KitButton>
+                  <KitButton filled={false} alert size="sm" onClick={() => void window.scatter.deleteVigglePreset(preset.id).then(setPresets)}>{t("presets.delete")}</KitButton>
                 </div>
-              </div>
+              </article>
             ))}
           </div>
         </RadixDialog.Content>

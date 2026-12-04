@@ -68,3 +68,32 @@ export async function listSkills(projectPath: string, forceRefresh = false): Pro
   catalogCache.set(cacheKey, { expiresAt: Date.now() + cacheDurationMs, skills });
   return skills;
 }
+
+export async function readSkillInstructions(projectPath: string, requestedNames: string[]): Promise<string[]> {
+  const codexHome = process.env.CODEX_HOME?.trim() || path.join(homedir(), ".codex");
+  const roots = [
+    path.join(projectPath, ".agents", "skills"),
+    path.join(homedir(), ".agents", "skills"),
+    path.join(codexHome, "skills")
+  ];
+  const requested = new Set(requestedNames.map((name) => name.trim().replace(/^\$+/, "").toLocaleLowerCase()).filter(Boolean));
+  const instructions: string[] = [];
+  for (const root of roots) {
+    let entries;
+    try { entries = await readdir(root, { withFileTypes: true }); } catch { continue; }
+    const directories = [root, ...entries.filter((entry) => entry.isDirectory()).map((entry) => path.join(root, entry.name))];
+    for (const directory of directories) {
+      if (!requested.size) break;
+      const filePath = path.join(directory, "SKILL.md");
+      let content: string;
+      try { content = await readFile(filePath, "utf8"); } catch { continue; }
+      const frontmatter = /^---\s*\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content)?.[1] || "";
+      const name = parseFrontmatterValue(frontmatter, "name") || path.basename(directory);
+      const key = name.trim().replace(/^\$+/, "").toLocaleLowerCase();
+      if (!requested.has(key)) continue;
+      requested.delete(key);
+      instructions.push(`### Skill: ${name}\n${content.slice(0, 40_000)}`);
+    }
+  }
+  return instructions;
+}

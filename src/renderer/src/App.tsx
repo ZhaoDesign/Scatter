@@ -1,16 +1,20 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactElement } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactElement } from "react";
+import { createPortal } from "react-dom";
 import * as RadixDropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
   Background,
   ReactFlow,
   type Connection,
   type Edge,
+  type FinalConnectionState,
+  type HandleType,
   type Node,
   type NodeChange,
   type EdgeChange,
   type OnNodeDrag,
   type OnConnectEnd,
   type OnConnectStart,
+  type OnReconnect,
   type OnMove,
   PanOnScrollMode,
   type ReactFlowInstance,
@@ -31,13 +35,16 @@ import type {
   Attachment,
   AttachmentInput,
   CanvasGroup,
+  CanvasGroupAppearance,
   CanvasGroupLayout,
-  GeneratedResultItem,
   LanguagePreference,
   ModelLibraryItem,
+  ModelCallProvider,
+  ModelCallRequest,
   OpenProjectResult,
   PixverseCreateMode,
   PixverseGenerationParameter,
+  PixverseGenerationProgress,
   ReplicationCategoryField,
   ReplicationDifference,
   ReplicationMode,
@@ -47,41 +54,49 @@ import type {
   ScatterNode,
   ScatterNodeData,
   ScatterProjectInfo,
+  TimelineComposition,
   ThemePreference,
+  HistoryVersionDetail,
+  VideoGenerationReferenceRole,
+  VideoGenerationReferenceSnapshot,
+  VideoGenerationSnapshot,
+  ViggleDurableRunRecord,
+  ViggleGenerationTrace,
+  ViggleImageRunRecord,
   VigglePresetSettings,
+  ViggleRunRecord,
+  ViggleRunTracking,
+  ViggleSwapDemoStage,
+  ViggleSwapDemoStageRecord,
   WorkflowNodeKind
 } from "../../shared/types";
 import { defaultAchievementState, defaultAppSettings } from "../../shared/types";
+import { reconcileViggleRunJournal } from "../../shared/viggleRunReconcile";
+import { viggleCostCredits, viggleImageCostCredits } from "../../shared/vigglePricing";
+import { reconcilePixverseRunJournal } from "../../shared/pixverseRunReconcile";
 import { buildMarkdown } from "./lib/markdown";
 import { I18nProvider } from "./lib/i18n";
 import { shortcuts } from "./lib/shortcuts";
 import { createTranslator } from "./lib/translations";
 import {
-  alignSelectedNodes,
   applyGroupLayoutPositions,
   applyPositionPatch,
   collectGroupMemberIds,
   collectGroupTreeIds,
   defaultGroupLayout,
-  distributeSelectedNodes,
   groupFrameBox,
   groupNodes,
   planGroupAfterDrag,
   pruneGroupsAfterNodeRemoval,
-  recommendSelectionLayoutAction,
   renderedGroupFrames,
-  tidyUpNodes,
   ungroupGroups,
   syncNodeGroupsToSections,
   type CanvasBox,
-  type AlignMode,
-  type DistributeAxis
 } from "./domain/canvasGrouping";
 import { achievements, type AchievementDefinition } from "./lib/achievements";
 import { AchievementToast } from "./components/AchievementToast";
 import { AchievementsWall } from "./components/AchievementsWall";
 import { HistoryDialog } from "./components/HistoryDialog";
-import { ModelLibrary } from "./components/ModelLibrary";
 import { ResultsLibrary } from "./components/ResultsLibrary";
 import { VigglePresetsDialog } from "./components/VigglePresetsDialog";
 import { generationNodeConfig } from "./lib/generatedResults";
@@ -91,49 +106,74 @@ import { Sidebar } from "./components/Sidebar";
 import { ScatterEdge as ScatterFlowEdge } from "./components/ScatterEdge";
 import { SearchDialog } from "./components/SearchDialog";
 import { SettingsDialog, type SettingsValues } from "./components/SettingsDialog";
+import { KeyboardShortcutsDialog } from "./components/KeyboardShortcutsDialog";
+import { GitHubCanvasDialog } from "./components/GitHubCanvasDialog";
 import { Topbar } from "./components/Topbar";
 import { RightDrawer } from "./components/RightDrawer";
+import { MediaPicker } from "./components/MediaPicker";
+import { MultitrackEditor } from "./components/timeline/MultitrackEditor";
 import { TaskNode, setTaskNodeActions } from "./components/TaskNode";
 import { DropdownMenu, DropdownMenuItem } from "./components/ui/dropdown-menu";
 import { Icon } from "./components/ui/icon";
 import { IconButton } from "./components/ui/icon-button";
 import { TooltipAnchor } from "./components/ui/tooltip";
-import { ToolbarItem } from "./components/ui/toolbar-item";
+import { Toast, ToastViewport } from "./components/ui/toast";
 import { CanvasGroupLayoutControls } from "./components/CanvasGroupLayoutControls";
+import { CanvasGroupInspector } from "./components/CanvasGroupInspector";
 import { useScatterStore } from "./store/scatterStore";
-import { createWorkflowNode } from "./domain/seedanceWorkflow";
-import { preventNodeOverlaps } from "./domain/nodeCollisions";
-import { createTemplateReplicationDemoDocument } from "./domain/templateReplicationDemo";
+import { createWorkflowNode, isPixverseGenerationKind } from "./domain/seedanceWorkflow";
 import { hasContinuousVideoSegmentCoverage, normalizeReplicationScopes, parseReplicationSections, replicationSectionSpecs, replicationScopeSectionSpecs, type ReplicationScopeKind } from "./domain/replicationSections";
 import { geminiPhotoReversePrompt, parseGeminiPhotoAnalysis } from "./domain/geminiPhotoAnalysis";
 import {
   depthOutputVideoIds,
-  targetAnalysisVideoIds,
+  isMediaNode,
+  isImageMediaNode,
+  isVideoMediaNode,
+  mediaKindOf,
+  isTargetMediaNode,
   canUseGenerationMedia,
   normalizeTaskAssignments,
   isValidAlias,
   defaultAliasFor,
+  mediaKindOfAttachment,
   replaceAliasInBody,
   updateTaskReferenceRole,
   isReplicationPipelineCompatible,
   isReplicationPromptCompatible
 } from "./domain/referenceAssignments";
-import { type MediaAccept } from "./components/nodeRuntimeActions";
+import { filterMediaFiles, type MediaAccept } from "./components/nodeRuntimeActions";
 import startupBulbImage from "./assets/startup-bulb.jpg";
 import "@xyflow/react/dist/style.css";
 import "./styles/app.css";
 
 const nodeTypes = { task: TaskNode } satisfies NodeTypes;
 const edgeTypes = { scatter: ScatterFlowEdge } satisfies EdgeTypes;
-const defaultEdgeOptions = { type: "scatter" };
+const defaultEdgeOptions = { type: "scatter", reconnectable: true };
 const proOptions = { hideAttribution: true };
 const TASK_NODE_WIDTH = 400;
 const TASK_NODE_HEIGHT = 220;
 const TASK_NODE_HORIZONTAL_GAP = 180;
 const TASK_NODE_VERTICAL_GAP = 72;
+const MEDIA_OUTPUT_ESTIMATED_HEIGHT = 920;
 const NODE_CONNECT_BUTTON_SIZE = 20;
-const MARKDOWN_PANEL_DEFAULT_RATIO = 0.5;
-const MARKDOWN_PANEL_MIN_WIDTH = 360;
+function snapshotGenerationReference(
+  source: ScatterNode,
+  attachment: Attachment,
+  role: VideoGenerationReferenceRole,
+  alias?: string,
+  purpose?: string,
+  order?: number
+): VideoGenerationReferenceSnapshot {
+  return {
+    role,
+    alias: alias?.trim() || undefined,
+    purpose: purpose?.trim() || undefined,
+    order,
+    sourceNodeId: source.id,
+    sourceTitle: source.data.title,
+    attachment: { ...attachment }
+  };
+}
 const zoomOptions = [
   { label: "50%", value: 0.5 },
   { label: "75%", value: 0.75 },
@@ -141,6 +181,7 @@ const zoomOptions = [
   { label: "150%", value: 1.5 },
   { label: "200%", value: 2 }
 ];
+const CANVAS_AUTOSAVE_DEBOUNCE_MS = 1400;
 
 const initialUpdateState = {
   status: "idle",
@@ -152,7 +193,8 @@ const initialUpdateState = {
 
 type FlowPosition = { x: number; y: number };
 type MeasuredScatterNode = ScatterNode & { measured?: { width?: number; height?: number } };
-type AppView = "canvas" | "achievements" | "results" | "models";
+type AppView = "canvas" | "achievements" | "results";
+type QuickCreateKind = WorkflowNodeKind;
 type CanvasTool = "select" | "pan" | "section";
 type GroupResizeHandle = "n" | "ne" | "e" | "se" | "s" | "sw" | "w" | "nw";
 type ConnectedNodeSide = "left" | "right";
@@ -161,10 +203,27 @@ interface ConnectionStart {
   handleType: "source" | "target";
   handleId?: string;
 }
+interface ConnectionNodePickerState {
+  start: ConnectionStart;
+  flowPosition: FlowPosition;
+  left: number;
+  top: number;
+}
+interface ConnectionNodeOption {
+  kind: WorkflowNodeKind;
+  label: string;
+  icon: string;
+}
 interface ConnectionHoverTarget {
   sourceId: string;
   targetId: string;
   hoveredNodeId: string;
+}
+interface CanvasNodesClipboard {
+  projectPath: string;
+  nodes: ScatterNode[];
+  edges: ScatterEdge[];
+  groups: CanvasGroup[];
 }
 interface OptionDuplicateDrag {
   sourceId: string;
@@ -276,6 +335,62 @@ function nodeIdFromConnectionEvent(event: MouseEvent | TouchEvent): string | nul
   return null;
 }
 
+function nodeIdNearConnectionEvent(event: MouseEvent | TouchEvent, radius = 32): string | null {
+  const directNodeId = nodeIdFromConnectionEvent(event);
+  if (directNodeId) return directNodeId;
+  const point = eventClientPosition(event);
+  if (!point) return null;
+  const nodeElements = Array.from(document.querySelectorAll<HTMLElement>(".react-flow__node[data-id]"));
+  let nearest: { id: string; distance: number } | null = null;
+  for (const element of nodeElements) {
+    const id = element.getAttribute("data-id");
+    if (!id) continue;
+    const rect = element.getBoundingClientRect();
+    const dx = Math.max(rect.left - point.x, 0, point.x - rect.right);
+    const dy = Math.max(rect.top - point.y, 0, point.y - rect.bottom);
+    const distance = Math.hypot(dx, dy);
+    if (distance <= radius && (!nearest || distance < nearest.distance)) nearest = { id, distance };
+  }
+  return nearest?.id ?? null;
+}
+
+function nearestHandleIdsOnNode(nodeId: string, handleType: "source" | "target", clientPosition: FlowPosition): Array<string | undefined> {
+  if (typeof CSS === "undefined") return [undefined];
+  const nodeElement = document.querySelector<HTMLElement>(`.react-flow__node[data-id="${CSS.escape(nodeId)}"]`);
+  if (!nodeElement) return [undefined];
+  const handles = Array.from(nodeElement.querySelectorAll<HTMLElement>(`.react-flow__handle.${handleType}`));
+  handles.sort((left, right) => {
+    const leftRect = left.getBoundingClientRect();
+    const rightRect = right.getBoundingClientRect();
+    const leftDistance = Math.hypot(leftRect.x + leftRect.width / 2 - clientPosition.x, leftRect.y + leftRect.height / 2 - clientPosition.y);
+    const rightDistance = Math.hypot(rightRect.x + rightRect.width / 2 - clientPosition.x, rightRect.y + rightRect.height / 2 - clientPosition.y);
+    return leftDistance - rightDistance;
+  });
+  return handles.length ? handles.map((handle) => handle.getAttribute("data-handleid") || undefined) : [undefined];
+}
+
+function pruneSavedMediaForRemovedAttachments(
+  savedMedia: ModelLibraryItem[],
+  removedAttachments: Attachment[],
+  remainingNodes: ScatterNode[]
+): ModelLibraryItem[] {
+  const removedMedia = removedAttachments.filter((attachment) => attachment.kind === "image" || attachment.kind === "video");
+  if (!removedMedia.length || !savedMedia.length) return savedMedia;
+
+  return savedMedia.filter((item) => {
+    const matchesRemoved = removedMedia.some((attachment) =>
+      item.attachmentId === attachment.id
+      || Boolean(item.storedPath && attachment.storedPath && item.storedPath === attachment.storedPath)
+    );
+    if (!matchesRemoved) return true;
+
+    return remainingNodes.some((node) => node.data.attachments.some((attachment) =>
+      attachment.id === item.attachmentId
+      || Boolean(item.storedPath && attachment.storedPath && item.storedPath === attachment.storedPath)
+    ));
+  });
+}
+
 function nodeBounds(node: ScatterNode): { width: number; height: number } {
   const measured = (node as MeasuredScatterNode).measured;
   const renderedNode = typeof document === "undefined" || typeof CSS === "undefined"
@@ -288,13 +403,17 @@ function nodeBounds(node: ScatterNode): { width: number; height: number } {
   };
 }
 
-function positionOverlapsNode(position: FlowPosition, node: ScatterNode): boolean {
+function positionOverlapsNode(
+  position: FlowPosition,
+  node: ScatterNode,
+  candidateBounds = { width: TASK_NODE_WIDTH, height: TASK_NODE_HEIGHT }
+): boolean {
   const margin = 32;
   const bounds = nodeBounds(node);
   const left = position.x;
-  const right = position.x + TASK_NODE_WIDTH;
+  const right = position.x + candidateBounds.width;
   const top = position.y;
-  const bottom = position.y + TASK_NODE_HEIGHT;
+  const bottom = position.y + candidateBounds.height;
   const nodeLeft = node.position.x - margin;
   const nodeRight = node.position.x + bounds.width + margin;
   const nodeTop = node.position.y - margin;
@@ -303,8 +422,12 @@ function positionOverlapsNode(position: FlowPosition, node: ScatterNode): boolea
   return left < nodeRight && right > nodeLeft && top < nodeBottom && bottom > nodeTop;
 }
 
-function isOpenPosition(position: FlowPosition, nodes: ScatterNode[]): boolean {
-  return nodes.every((node) => !positionOverlapsNode(position, node));
+function isOpenPosition(
+  position: FlowPosition,
+  nodes: ScatterNode[],
+  candidateBounds = { width: TASK_NODE_WIDTH, height: TASK_NODE_HEIGHT }
+): boolean {
+  return nodes.every((node) => !positionOverlapsNode(position, node, candidateBounds));
 }
 
 function positionIntersectsNode(position: FlowPosition, node: ScatterNode): boolean {
@@ -385,12 +508,16 @@ function findOpenPositionNear(preferred: FlowPosition, nodes: ScatterNode[]): Fl
   return base;
 }
 
-function findOpenPositionToRight(preferred: FlowPosition, nodes: ScatterNode[]): FlowPosition {
+function findOpenPositionToRight(
+  preferred: FlowPosition,
+  nodes: ScatterNode[],
+  candidateBounds = { width: TASK_NODE_WIDTH, height: TASK_NODE_HEIGHT }
+): FlowPosition {
   const base = roundPosition(preferred);
-  if (isOpenPosition(base, nodes)) return base;
+  if (isOpenPosition(base, nodes, candidateBounds)) return base;
 
-  const stepX = TASK_NODE_WIDTH + TASK_NODE_HORIZONTAL_GAP;
-  const stepY = TASK_NODE_HEIGHT + TASK_NODE_VERTICAL_GAP;
+  const stepX = candidateBounds.width + TASK_NODE_HORIZONTAL_GAP;
+  const stepY = candidateBounds.height + TASK_NODE_VERTICAL_GAP;
   const rowOffsets = [0, 1, -1, 2, -2, 3, -3, 4, -4];
   for (let column = 0; column <= 4; column += 1) {
     for (const row of rowOffsets) {
@@ -398,11 +525,38 @@ function findOpenPositionToRight(preferred: FlowPosition, nodes: ScatterNode[]):
         x: preferred.x + column * stepX,
         y: preferred.y + row * stepY
       });
-      if (isOpenPosition(candidate, nodes)) return candidate;
+      if (isOpenPosition(candidate, nodes, candidateBounds)) return candidate;
     }
   }
 
   return base;
+}
+
+function findOpenMediaOutputPositionToRight(preferred: FlowPosition, nodes: ScatterNode[]): FlowPosition {
+  return findOpenPositionToRight(preferred, nodes, {
+    width: TASK_NODE_WIDTH,
+    height: MEDIA_OUTPUT_ESTIMATED_HEIGHT
+  });
+}
+
+function canReceiveMediaOutput(node: ScatterNode | undefined, kind: "image" | "video"): node is ScatterNode {
+  if (!node || !isMediaNode(node)) return false;
+  const currentKind = mediaKindOf(node);
+  return currentKind === kind || (node.data.nodeKind === "media-reference" && currentKind === null);
+}
+
+function canReceiveAudioOutput(node: ScatterNode | undefined): node is ScatterNode {
+  if (!node || (node.data.nodeKind !== "audio-reference" && node.data.nodeKind !== "media-reference")) return false;
+  const currentKind = mediaKindOf(node);
+  return currentKind === "audio";
+}
+
+function hasUnfilledConnectedMediaInput(nodeId: string, nodes: ScatterNode[], edges: ScatterEdge[]): boolean {
+  return edges.some((edge) => {
+    if (edge.target !== nodeId) return false;
+    const source = nodes.find((node) => node.id === edge.source);
+    return Boolean(source && isMediaNode(source) && source.data.attachments.length === 0);
+  });
 }
 
 function findOpenPositionToLeft(preferred: FlowPosition, nodes: ScatterNode[]): FlowPosition {
@@ -438,6 +592,114 @@ function isConnectionAllowed(connection: Pick<ScatterEdge, "source" | "sourceHan
   if (edges.some((edge) => edge.source === connection.source && edge.target === connection.target && (!connection.sourceHandle || edge.sourceHandle === connection.sourceHandle) && (!connection.targetHandle || edge.targetHandle === connection.targetHandle))) return false;
   const sourceNode = nodes.find((node) => node.id === connection.source);
   const targetNode = nodes.find((node) => node.id === connection.target);
+  if (sourceNode?.data.nodeKind === "audio-extract" && !connection.sourceHandle) {
+    return canReceiveAudioOutput(targetNode)
+      && !edges.some((edge) => edge.source === sourceNode.id && !edge.sourceHandle);
+  }
+  if (sourceNode && isMediaNode(sourceNode) && mediaKindOf(sourceNode) === "audio") {
+    return Boolean(isPixverseGenerationKind(targetNode?.data.nodeKind) || targetNode?.data.nodeKind === "multitrack-editor");
+  }
+  if (targetNode?.data.nodeKind === "multitrack-editor") {
+    const sourceKind = sourceNode ? mediaKindOf(sourceNode) : null;
+    return Boolean(!connection.targetHandle && sourceNode && isMediaNode(sourceNode) && (sourceKind === "video" || sourceKind === "audio"));
+  }
+  if (!connection.targetHandle && targetNode?.data.nodeKind === "audio-extract") {
+    const validVideo = Boolean(sourceNode && (mediaKindOf(sourceNode) === "video"
+      || sourceNode.data.nodeKind === "media-reference" && mediaKindOf(sourceNode) === null && sourceNode.data.attachments.length === 0));
+    return validVideo && !edges.some((edge) => edge.target === targetNode.id && !edge.targetHandle);
+  }
+  if (targetNode?.data.nodeKind === "video-first-frame-replace") {
+    if (connection.targetHandle || !sourceNode || !isMediaNode(sourceNode)) return false;
+    const sourceKind = mediaKindOf(sourceNode);
+    if (!sourceKind && (sourceNode.data.nodeKind !== "media-reference" || sourceNode.data.attachments.length > 0)) return false;
+    const incoming = edges.filter((edge) => edge.target === targetNode.id);
+    const incomingKinds = incoming
+      .map((edge) => mediaKindOf(nodes.find((node) => node.id === edge.source)))
+      .filter((kind): kind is "image" | "video" => kind === "image" || kind === "video");
+    const imageCount = incomingKinds.filter((kind) => kind === "image").length;
+    const videoCount = incomingKinds.filter((kind) => kind === "video").length;
+    if (incoming.length >= 3) return false;
+    if (sourceKind === "image") return imageCount < 2;
+    if (sourceKind === "video") return videoCount < 1;
+    return incoming.length < 3;
+  }
+  if (targetNode?.data.nodeKind === "viggle-swap-demo") {
+    const handle = connection.targetHandle;
+    const sourceKind = sourceNode?.data.nodeKind;
+    const promptInput = handle === "tri-view-prompt" || handle === "keyframe-prompt";
+    const expectedMediaKind = handle === "person-photo" ? "image" : handle === "source-video" ? "video" : null;
+    const validPromptSource = sourceKind === "task" || sourceKind === "generic-prompt" || sourceKind === "model-call" || sourceKind === "text-output" || !sourceKind;
+    const mediaInputReadyToClassify = Boolean(sourceNode && isMediaNode(sourceNode)
+      && (mediaKindOf(sourceNode) === expectedMediaKind
+        || mediaKindOf(sourceNode) === null && sourceNode.data.attachments.length === 0));
+    return Boolean(sourceNode && (promptInput ? validPromptSource : expectedMediaKind && mediaInputReadyToClassify))
+      && !edges.some((edge) => edge.source === sourceNode?.id && edge.target === targetNode.id)
+      && !edges.some((edge) => edge.target === targetNode.id && edge.targetHandle === handle);
+  }
+  if (targetNode?.data.nodeKind === "viggle-swap-demo2") {
+    const handle = connection.targetHandle;
+    const expectedKind = handle === "replaced-frame" ? "image" : handle === "source-video" ? "video" : null;
+    const connectedKind = sourceNode && isMediaNode(sourceNode) ? mediaKindOf(sourceNode) : null;
+    const emptyUnclassifiedMedia = Boolean(sourceNode?.data.nodeKind === "media-reference" && sourceNode.data.attachments.length === 0);
+    return Boolean(expectedKind && sourceNode && isMediaNode(sourceNode)
+      && (connectedKind === expectedKind || emptyUnclassifiedMedia))
+      && !edges.some((edge) => edge.source === sourceNode?.id && edge.target === targetNode.id)
+      && !edges.some((edge) => edge.target === targetNode.id && edge.targetHandle === handle);
+  }
+  if (targetNode?.data.nodeKind === "viggle-image-generation") {
+    const handle = connection.targetHandle;
+    if (handle === "prompt") {
+      const promptKind = sourceNode?.data.nodeKind;
+      return Boolean(sourceNode && (promptKind === "task" || promptKind === "generic-prompt" || promptKind === "model-call" || promptKind === "text-output" || !promptKind))
+        && !edges.some((edge) => edge.target === targetNode.id && edge.targetHandle === "prompt");
+    }
+    if (handle !== "reference-image" || !sourceNode || !isMediaNode(sourceNode)) return false;
+    const sourceKind = mediaKindOf(sourceNode);
+    const emptyUnclassifiedMedia = sourceNode.data.nodeKind === "media-reference" && sourceNode.data.attachments.length === 0;
+    if (sourceKind !== "image" && !emptyUnclassifiedMedia) return false;
+    const connectedImageCount = edges
+      .filter((edge) => edge.target === targetNode.id && edge.targetHandle === "reference-image")
+      .flatMap((edge) => nodes.find((node) => node.id === edge.source)?.data.attachments || [])
+      .filter((attachment) => mediaKindOfAttachment(attachment) === "image").length;
+    const candidateImageCount = sourceNode.data.attachments
+      .filter((attachment) => mediaKindOfAttachment(attachment) === "image").length;
+    return connectedImageCount + candidateImageCount <= 8
+      && !edges.some((edge) => edge.source === sourceNode.id && edge.target === targetNode.id && edge.targetHandle === handle);
+  }
+  if (!connection.targetHandle && targetNode?.data.nodeKind === "depth-conversion") {
+    return Boolean(sourceNode && isMediaNode(sourceNode))
+      && !edges.some((edge) => edge.target === targetNode.id && !edge.targetHandle);
+  }
+  if (!connection.sourceHandle && sourceNode?.data.nodeKind === "depth-conversion") {
+    const outputKind = sourceNode.data.depthOutputKind;
+    return Boolean(targetNode && isMediaNode(targetNode)
+      && (!outputKind || canReceiveMediaOutput(targetNode, outputKind)))
+      && !edges.some((edge) => edge.source === sourceNode.id && !edge.sourceHandle);
+  }
+  if (!connection.sourceHandle && sourceNode?.data.nodeKind === "viggle-swap-demo2") {
+    return Boolean(targetNode && isMediaNode(targetNode) && canReceiveMediaOutput(targetNode, "video"))
+      && !edges.some((edge) => edge.source === sourceNode.id && !edge.sourceHandle);
+  }
+  if (!connection.targetHandle && targetNode?.data.nodeKind === "video-frame-extract") {
+    const hasVideoInput = Boolean(sourceNode && (mediaKindOf(sourceNode) === "video"
+      || sourceNode.data.nodeKind === "media-reference" && mediaKindOf(sourceNode) === null));
+    return hasVideoInput && !edges.some((edge) => edge.target === targetNode.id && !edge.targetHandle);
+  }
+  if (!connection.targetHandle && targetNode?.data.nodeKind === "video-processing") {
+    const hasVideoInput = Boolean(sourceNode && (mediaKindOf(sourceNode) === "video"
+      || sourceNode.data.nodeKind === "media-reference" && mediaKindOf(sourceNode) === null));
+    return hasVideoInput && !edges.some((edge) => edge.target === targetNode.id && !edge.targetHandle);
+  }
+  if (!connection.targetHandle && (!targetNode?.data.nodeKind || targetNode.data.nodeKind === "task")) {
+    if (sourceNode?.data.nodeKind === "model-call") {
+      return !edges.some((edge) => edge.target === targetNode?.id && !edge.targetHandle);
+    }
+    return false;
+  }
+  if (!connection.targetHandle && sourceNode?.data.nodeKind === "video-frame-extract") {
+    return Boolean(targetNode && (targetNode.data.nodeKind === "image-reference" || targetNode.data.nodeKind === "media-reference"))
+      && !edges.some((edge) => edge.source === sourceNode.id && !edge.sourceHandle);
+  }
   const pendingEdges = [...edges, { ...connection, id: "pending-replication-connection" }];
   const replicationModeOf = (node: ScatterNode | undefined): ReplicationMode | undefined => node?.data.replicationMode
     || (node?.data.pixverseMode === "image" ? "photo" : node?.data.pixverseMode === "video" ? "video" : undefined)
@@ -458,20 +720,45 @@ function isConnectionAllowed(connection: Pick<ScatterEdge, "source" | "sourceHan
   if (connection.targetHandle) {
     if (edges.some((edge) => edge.target === connection.target && edge.targetHandle === connection.targetHandle)) return false;
   } else {
-    if (targetNode?.data.nodeKind === "pixverse-generation") {
+    if (targetNode?.data.nodeKind === "text-output") {
+      return sourceNode?.data.nodeKind === "model-call"
+        && !edges.some((edge) => edge.target === targetNode.id && !edge.targetHandle);
+    }
+    if (targetNode?.data.nodeKind === "viggle-remake") {
       const sourceKind = sourceNode?.data.nodeKind;
-      const isTargetAnalysisVideo = sourceKind === "video-reference" && Boolean(sourceNode && targetAnalysisVideoIds(nodes, edges).has(sourceNode.id));
-      const isDepthOutput = Boolean(sourceNode && depthOutputVideoIds(nodes, edges).has(sourceNode.id));
+      const sourceMediaKind = mediaKindOf(sourceNode);
+      if (sourceNode && isMediaNode(sourceNode)) {
+        if (!sourceNode || isTargetMediaNode(sourceNode, nodes, edges)) return false;
+        const incomingMediaKinds = edges
+          .filter((edge) => edge.target === targetNode.id && !edge.targetHandle)
+          .map((edge) => mediaKindOf(nodes.find((node) => node.id === edge.source)));
+        if (sourceMediaKind === "video") return !incomingMediaKinds.includes("video");
+        if (sourceMediaKind === "image") return incomingMediaKinds.filter((kind) => kind === "image").length < 10;
+        return incomingMediaKinds.filter((kind) => kind === null).length < 1;
+      }
+      return sourceKind === "generic-prompt" || sourceKind === "task" || sourceKind === "model-call" || sourceKind === "text-output" || !sourceKind;
+    }
+    if (targetNode?.data.nodeKind === "model-call") {
+      return Boolean(sourceNode && (isMediaNode(sourceNode)
+        || sourceNode.data.nodeKind === "task"
+        || sourceNode.data.nodeKind === "generic-prompt"
+        || sourceNode.data.nodeKind === "model-call"
+        || sourceNode.data.nodeKind === "text-output"
+        || sourceNode.data.nodeKind === "replication-analysis"
+        || sourceNode.data.nodeKind === "replication-section"
+        || sourceNode.data.nodeKind === "replication-comparison"));
+    }
+    if (isPixverseGenerationKind(targetNode?.data.nodeKind)) {
+      const sourceKind = sourceNode?.data.nodeKind;
+      const sourceMediaKind = mediaKindOf(sourceNode);
+      const isTypedMediaSource = Boolean(sourceNode && isMediaNode(sourceNode) && sourceMediaKind);
       const targetMode = replicationModeOf(targetNode);
       const sourceMode = sourceKind === "generic-prompt" ? replicationModeOf(sourceNode) : undefined;
-      const belongsToVideoReplication = targetNode.data.replicationMode === "video"
-        || Boolean(targetNode.data.replicationAnalysisNodeId)
-        || sourceMode === "video";
-      if (sourceKind === "generic-prompt" && !isReplicationPromptCompatible(sourceMode, targetMode,
+      if (sourceKind === "generic-prompt" && targetNode && !isReplicationPromptCompatible(sourceMode, targetMode,
         sourceNode?.data.replicationAnalysisNodeId, targetNode.data.replicationAnalysisNodeId)) return false;
-      if (belongsToVideoReplication && sourceKind === "video-reference" && !isDepthOutput) return false;
-      return (!sourceKind || sourceKind === "image-reference" || sourceKind === "video-reference" || sourceKind === "task" || sourceKind === "generic-prompt" || sourceKind === "seedance-generation")
-        && (!isTargetAnalysisVideo || isDepthOutput);
+      // An explicit wire into PixVerse is an explicit choice of generation input.
+      if (isTypedMediaSource) return true;
+      return !sourceKind || sourceKind === "media-reference" || sourceKind === "image-reference" || sourceKind === "video-reference" || sourceKind === "task" || sourceKind === "generic-prompt" || sourceKind === "model-call" || sourceKind === "text-output" || sourceKind === "seedance-generation";
     }
     if (targetNode?.data.nodeKind === "replication-comparison") {
       const expectedMediaKind = targetNode.data.replicationMode === "photo" ? "image" : "video";
@@ -487,13 +774,13 @@ function isConnectionAllowed(connection: Pick<ScatterEdge, "source" | "sourceHan
         || sourceNode?.data.nodeKind === "replication-section"
         || sourceNode?.data.nodeKind === "replication-comparison")) return true;
     const incomingEdges = edges.filter((edge) => edge.target === connection.target);
-    const isTaskTarget = !targetNode?.data.nodeKind || targetNode.data.nodeKind === "task" || targetNode.data.nodeKind === "generic-prompt" || targetNode.data.nodeKind === "seedance-generation";
-    const isMediaReferenceSource = sourceNode?.data.nodeKind === "image-reference" || sourceNode?.data.nodeKind === "video-reference";
+    const isTaskTarget = targetNode?.data.nodeKind === "generic-prompt" || targetNode?.data.nodeKind === "seedance-generation";
+    const isMediaReferenceSource = Boolean(sourceNode && isMediaNode(sourceNode));
 
     if (isTaskTarget && isMediaReferenceSource) return true;
     if (incomingEdges.some((edge) => {
       const parent = nodes.find((node) => node.id === edge.source);
-      return parent?.data.nodeKind !== "image-reference" && parent?.data.nodeKind !== "video-reference";
+      return !isMediaNode(parent);
     })) return false;
     if (incomingEdges.length && !isTaskTarget) return false;
   }
@@ -566,7 +853,7 @@ function nextSectionName(groups: CanvasGroup[], formatName: (index: number) => s
 function defaultTaskTitle(nodes: ScatterNode[], t: ReturnType<typeof createTranslator>): string {
   const nextNumber =
     nodes.reduce((max, node) => {
-      const match = /^(?:新建任务|New task)\s+(\d+)$/.exec(node.data.title.trim());
+    const match = /^(?:新建任务|文本输入|New task|Text input)\s+(\d+)$/.exec(node.data.title.trim());
       return match ? Math.max(max, Number(match[1])) : max;
     }, 0) + 1;
   return t("task.defaultTitle", { count: nextNumber });
@@ -600,12 +887,43 @@ function cloneCanvasNode(node: ScatterNode): ScatterNode {
   };
 }
 
-function duplicateNodeAt(source: ScatterNode, position: FlowPosition, id = nanoid()): ScatterNode {
+function resetViggleSwapDemoRuntime(data: ScatterNodeData): ScatterNodeData {
+  if (data.nodeKind === "viggle-swap-demo2") return {
+    ...data,
+    viggleSwapDemo2Status: "idle",
+    viggleSwapDemo2Phase: undefined,
+    viggleSwapDemo2Percent: undefined,
+    viggleSwapDemo2JobId: undefined,
+    viggleSwapDemo2Error: undefined,
+    viggleSwapDemo2OutputNodeId: undefined,
+    viggleSwapDemo2RequestSnapshot: undefined,
+    viggleSwapDemo2ResponseSnapshot: undefined
+  };
+  if (data.nodeKind !== "viggle-swap-demo") return data;
   return {
-    ...cloneCanvasNode(source),
+    ...data,
+    viggleSwapDemoStatus: "idle",
+    viggleSwapDemoStage: "three-view",
+    viggleSwapDemoPhase: undefined,
+    viggleSwapDemoPercent: undefined,
+    viggleSwapDemoJobId: undefined,
+    viggleSwapDemoError: undefined,
+    viggleSwapDemoStopRequested: false,
+    viggleSwapDemoFrameWidth: undefined,
+    viggleSwapDemoFrameHeight: undefined,
+    viggleSwapDemoArtifacts: undefined,
+    viggleSwapDemoRecords: undefined
+  };
+}
+
+function duplicateNodeAt(source: ScatterNode, position: FlowPosition, id = nanoid()): ScatterNode {
+  const cloned = cloneCanvasNode(source);
+  return {
+    ...cloned,
     id,
     selected: true,
-    position: roundPosition(position)
+    position: roundPosition(position),
+    data: resetViggleSwapDemoRuntime(cloned.data)
   };
 }
 
@@ -659,8 +977,25 @@ function groupForDocument(group: CanvasGroup): CanvasGroup {
   if (group.bounds) doc.bounds = { ...group.bounds };
   if (group.parentGroupId) doc.parentGroupId = group.parentGroupId;
   if (group.layout) doc.layout = group.layout;
+  if (group.appearance) doc.appearance = { ...group.appearance };
   return doc;
 }
+
+function projectCanvasIdentity(project: ScatterProjectInfo): string {
+  return `${project.path}\u0000${project.canvasId ?? ""}`;
+}
+
+type CanvasDocumentSnapshot = {
+  identity: string;
+  project: ScatterProjectInfo;
+  projectName: string;
+  nodes: ScatterNode[];
+  edges: ScatterEdge[];
+  groups: CanvasGroup[];
+  executionMode?: ScatterDocument["executionMode"];
+  modelLibrary: ModelLibraryItem[];
+  viewport: ScatterDocument["viewport"];
+};
 
 function toDocument(
   projectName: string,
@@ -668,13 +1003,16 @@ function toDocument(
   edges: ScatterEdge[],
   groups: CanvasGroup[] = [],
   executionMode?: ScatterDocument["executionMode"],
-  modelLibrary?: ModelLibraryItem[]
+  modelLibrary?: ModelLibraryItem[],
+  canvasId?: string,
+  viewport?: ScatterDocument["viewport"]
 ): ScatterDocument {
   return {
     version: 1,
     projectName,
+    ...(canvasId ? { canvasId } : {}),
     updatedAt: new Date().toISOString(),
-    viewport: { x: 0, y: 0, zoom: 1 },
+    viewport: viewport ?? { x: 0, y: 0, zoom: 1 },
     nodes: nodes.map(nodeForDocument),
     edges: edges.map(edgeForDocument),
     ...(groups.length ? { groups: groups.map(groupForDocument) } : {}),
@@ -689,11 +1027,18 @@ function documentContentKey(
   edges: ScatterEdge[],
   groups: CanvasGroup[] = [],
   executionMode?: ScatterDocument["executionMode"],
-  modelLibrary?: ModelLibraryItem[]
+  modelLibrary?: ModelLibraryItem[],
+  canvasId?: string,
+  viewport?: ScatterDocument["viewport"]
 ): string {
-  const document = toDocument(projectName, nodes, edges, groups, executionMode, modelLibrary);
+  const document = toDocument(projectName, nodes, edges, groups, executionMode, modelLibrary, canvasId, viewport);
+  return documentContentKeyFromDocument(document);
+}
+
+function documentContentKeyFromDocument(document: ScatterDocument): string {
   return JSON.stringify({
     projectName: document.projectName,
+    canvasId: document.canvasId,
     viewport: document.viewport,
     nodes: document.nodes,
     edges: document.edges,
@@ -712,7 +1057,8 @@ async function filesToInputs(files: FileList | File[], source: "upload" | "drop"
         name: file.name,
         mime: file.type,
         source,
-        path: maybePath
+        path: maybePath,
+        linkToSource: source === "drop" && (file.type.startsWith("image/") || file.type.startsWith("video/") || /\.(png|jpe?g|webp|gif|avif|bmp|tiff?|heic|heif|mp4|mov|m4v|webm|avi|mkv)$/i.test(file.name))
       });
       continue;
     }
@@ -736,6 +1082,18 @@ function isEditableTarget(target: EventTarget | null): boolean {
   );
 }
 
+function isClipboardImageFile(file: File): boolean {
+  return file.type.startsWith("image/") || /\.(png|jpe?g|webp|gif|avif|svg|bmp|tiff?)$/i.test(file.name);
+}
+
+function isDroppedVideoFile(file: File): boolean {
+  return file.type.startsWith("video/") || /\.(mp4|mov|m4v|webm|avi|mkv)$/i.test(file.name);
+}
+
+function isDroppedAudioFile(file: File): boolean {
+  return file.type.startsWith("audio/") || /\.(aac|aiff?|flac|m4a|mp3|oga|ogg|opus|wav|wma)$/i.test(file.name);
+}
+
 function App(): ReactElement {
   const {
     project,
@@ -748,7 +1106,10 @@ function App(): ReactElement {
     theme,
     canUndo,
     canRedo,
+    isSaving,
     setProjectDocument,
+    renameProjectName,
+    renameCanvasName,
     clearProject,
     replaceCanvasLive,
     commitCanvasChange,
@@ -764,9 +1125,11 @@ function App(): ReactElement {
     setTheme,
     setStatus,
     setPixverseImageDefaultModel: setCommittedPixverseImageDefaultModel,
+    pixverseHiddenModels,
+    setPixverseHiddenModels: setCommittedPixverseHiddenModels,
     setRunningNodeId,
     setSaving,
-    removeAttachment,
+    removeAttachment: removeAttachmentFromStore,
     markNodeRun
   } = useScatterStore();
 
@@ -782,7 +1145,7 @@ function App(): ReactElement {
       const depthOutputIds = depthOutputVideoIds(baseNodes, baseEdges);
       return baseNodes.map((node) => {
         const kind = node.data.nodeKind;
-        if (kind && !["task", "generic-prompt", "seedance-generation", "pixverse-generation", "viggle-remake"].includes(kind)) return node;
+        if (kind && !["task", "generic-prompt", "seedance-generation", "pixverse-generation", "pixverse-image-generation", "pixverse-video-generation", "viggle-remake"].includes(kind)) return node;
         const { assignments, body } = normalizeTaskAssignments(node, baseNodes, baseEdges, depthOutputIds);
         if (assignments === node.data.referenceAssignments && body === undefined) return node;
         return {
@@ -803,13 +1166,15 @@ function App(): ReactElement {
     const restoredEdges = nodes.flatMap((node) => {
       if (node.data.nodeKind !== "depth-conversion" || !node.data.depthOutputNodeId) return [];
       const outputId = node.data.depthOutputNodeId;
-      const outputNode = nodes.find((candidate) => candidate.id === outputId && candidate.data.nodeKind === "video-reference");
+      const outputNode = nodes.find((candidate) => candidate.id === outputId
+        && (candidate.data.nodeKind === "image-reference" || candidate.data.nodeKind === "video-reference"));
       if (!outputNode) return [];
-      const hasOtherVideoOutput = edges.some((edge) => edge.source === node.id
+      const hasOtherOutput = edges.some((edge) => edge.source === node.id
         && edge.target !== outputId
-        && nodes.some((candidate) => candidate.id === edge.target && candidate.data.nodeKind === "video-reference"));
+        && nodes.some((candidate) => candidate.id === edge.target
+          && (candidate.data.nodeKind === "image-reference" || candidate.data.nodeKind === "video-reference")));
       const pair = `${node.id}\u0000${outputId}`;
-      if (hasOtherVideoOutput || existingPairs.has(pair)) return [];
+      if (hasOtherOutput || existingPairs.has(pair)) return [];
       existingPairs.add(pair);
       return [{ id: nanoid(), source: node.id, target: outputId }];
     });
@@ -830,17 +1195,30 @@ function App(): ReactElement {
   const [activeView, setActiveView] = useState<AppView>("canvas");
   const [modelLibrary, setModelLibrary] = useState<ModelLibraryItem[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
+  const [historyPreview, setHistoryPreview] = useState<HistoryVersionDetail | null>(null);
+  const [historyPreviewViewport, setHistoryPreviewViewport] = useState<ScatterDocument["viewport"] | null>(null);
   const [presetsOpen, setPresetsOpen] = useState(false);
   const [presetsNodeId, setPresetsNodeId] = useState<string | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [mediaPickerTargetNodeId, setMediaPickerTargetNodeId] = useState<string | null>(null);
+  const [timelineEditorNodeId, setTimelineEditorNodeId] = useState<string | null>(null);
+  const [viggleRunFeedback, setViggleRunFeedback] = useState<{ tone: "loading" | "positive" | "negative"; message: string } | null>(null);
+  const [canvasTitleEditing, setCanvasTitleEditing] = useState(false);
+  const [canvasTitleDraft, setCanvasTitleDraft] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [githubCanvasDialogOpen, setGithubCanvasDialogOpen] = useState(false);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [themePreference, setThemePreference] = useState<ThemePreference>(defaultAppSettings.themePreference);
   const [systemTheme, setSystemTheme] = useState<"light" | "dark">(() => systemColorTheme());
   const [language, setLanguage] = useState<LanguagePreference>(defaultAppSettings.language);
   const [translucentBackground, setTranslucentBackground] = useState<boolean>(defaultAppSettings.translucentBackground);
   const [assistantProvider, setAssistantProvider] = useState<AssistantProvider>(defaultAppSettings.assistantProvider);
+  const [modelCallDefaultProvider, setModelCallDefaultProvider] = useState<ModelCallProvider>(defaultAppSettings.modelCallDefaultProvider);
+  const [modelCallDefaultModel, setModelCallDefaultModel] = useState(defaultAppSettings.modelCallDefaultModel);
+  const [modelCallDefaultBaseUrl, setModelCallDefaultBaseUrl] = useState(defaultAppSettings.modelCallDefaultBaseUrl);
   const [pixverseImageDefaultModel, setPixverseImageDefaultModel] = useState(defaultAppSettings.pixverseImageDefaultModel);
   const [assistantProviderOnboardingCompleted, setAssistantProviderOnboardingCompleted] = useState<boolean>(
     defaultAppSettings.assistantProviderOnboardingCompleted
@@ -849,20 +1227,25 @@ function App(): ReactElement {
   const [accessibilityPermissionOpen, setAccessibilityPermissionOpen] = useState(false);
   const [accessibilityTrusted, setAccessibilityTrusted] = useState<boolean | null>(null);
   const [updateState, setUpdateState] = useState<AppUpdateState>(initialUpdateState);
-  const [markdownPanelRatio, setMarkdownPanelRatio] = useState(MARKDOWN_PANEL_DEFAULT_RATIO);
-  const [isResizingMarkdownPanel, setIsResizingMarkdownPanel] = useState(false);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
   const [selectedEdgeIds, setSelectedEdgeIds] = useState<string[]>([]);
   const [isConnecting, setIsConnecting] = useState(false);
   const [connectionPreview, setConnectionPreview] = useState<ConnectionHoverTarget | null>(null);
+  const [connectionNodePicker, setConnectionNodePicker] = useState<ConnectionNodePickerState | null>(null);
   const [canvasTool, setCanvasTool] = useState<CanvasTool>("select");
-  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
+  const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
+  const selectionStartRef = useRef<{ x: number; y: number } | null>(null);
+  const selectedGroupId = selectedGroupIds[selectedGroupIds.length - 1] ?? null;
+  const setSelectedGroupId = useCallback((groupId: string | null): void => {
+    setSelectedGroupIds(groupId ? [groupId] : []);
+  }, []);
   const [renamingGroupId, setRenamingGroupId] = useState<string | null>(null);
   const [renamingGroupName, setRenamingGroupName] = useState("");
   const [sectionDraft, setSectionDraft] = useState<CanvasBox | null>(null);
   const [spacePanActive, setSpacePanActive] = useState(false);
   const [shiftSelectionActive, setShiftSelectionActive] = useState(false);
+  const [pendingQuickNodeKind, setPendingQuickNodeKind] = useState<QuickCreateKind | null>(null);
   const [viewportZoom, setViewportZoom] = useState(1);
   const [canvasViewport, setCanvasViewport] = useState<{ x: number; y: number; zoom: number }>({ x: 0, y: 0, zoom: 1 });
   const [canvasRevealActive, setCanvasRevealActive] = useState(false);
@@ -873,29 +1256,50 @@ function App(): ReactElement {
   const isWindows = appPlatform === "win32";
   const supportsMacAutomation = appPlatform === "darwin";
   const saveTimerRef = useRef<number | null>(null);
-  const loadedProjectPathRef = useRef<string | null>(null);
-  const skipNextAutosavePathRef = useRef<string | null>(null);
+  const historyPreviewRequestRef = useRef(0);
+  const historyPreviewActiveRef = useRef(false);
+  const canvasViewportRef = useRef(canvasViewport);
+  canvasViewportRef.current = canvasViewport;
+  const latestDocumentSnapshotRef = useRef<CanvasDocumentSnapshot | null>(null);
+  latestDocumentSnapshotRef.current = project ? {
+    identity: projectCanvasIdentity(project),
+    project,
+    projectName: project.canvasName || project.name,
+    nodes,
+    edges,
+    groups,
+    executionMode: scatterDocument?.executionMode,
+    modelLibrary,
+    viewport: canvasViewport
+  } : null;
+  const loadedProjectIdentityRef = useRef<string | null>(null);
+  const skipNextAutosaveIdentityRef = useRef<string | null>(null);
   const lastSavedDocumentKeyRef = useRef<string | null>(null);
   const latestMouseRef = useRef({ x: 360, y: 240 });
+  const canvasNodesClipboardRef = useRef<CanvasNodesClipboard | null>(null);
+  const canvasClipboardPasteCountRef = useRef(0);
   const flowInstanceRef = useRef<ReactFlowInstance | null>(null);
+  const flowNodeCacheRef = useRef(new Map<string, { source: ScatterNode; signature: string; output: Node<ScatterNodeData> }>());
+  const historyPreviewCanvasIdentityRef = useRef<string | null>(null);
   const focusedReplicationDemoPathsRef = useRef(new Set<string>());
   const focusingReplicationDemoInstancesRef = useRef(new Map<string, ReactFlowInstance>());
   const replicationDemoViewportsRef = useRef(new Map<string, { x: number; y: number; zoom: number }>());
   const canvasShellRef = useRef<HTMLDivElement | null>(null);
-  const workspaceContentRef = useRef<HTMLDivElement | null>(null);
+  const [canvasOverlayHost, setCanvasOverlayHost] = useState<HTMLDivElement | null>(null);
+  const setCanvasShellElement = useCallback((element: HTMLDivElement | null) => {
+    canvasShellRef.current = element;
+    setCanvasOverlayHost(element);
+  }, []);
   const nodeDragActiveRef = useRef(false);
   const nodeDragHistoryOpenRef = useRef(false);
-  const previousNodePositionsRef = useRef(new Map<string, FlowPosition>());
-  const nodeCollisionProjectPathRef = useRef<string | null>(null);
-  const nodeCollisionRepairFrameRef = useRef<number | null>(null);
-  const nodeCollisionPriorityIdsRef = useRef(new Set<string>());
-  const nodeCollisionReflowLayoutRef = useRef(false);
   const optionDuplicateDragRef = useRef<OptionDuplicateDrag | null>(null);
   const optionDuplicateSettledSourceRef = useRef<string | null>(null);
   const sectionDrawRef = useRef<{ startFlow: FlowPosition; startClient: FlowPosition } | null>(null);
   const groupResizeRef = useRef<{ groupId: string; handle: GroupResizeHandle; startFlow: FlowPosition; startBounds: CanvasBox; moved: boolean } | null>(null);
   const connectionStartRef = useRef<ConnectionStart | null>(null);
   const connectionSucceededRef = useRef(false);
+  const reconnectingEdgeIdRef = useRef<string | null>(null);
+  const reconnectSucceededRef = useRef(false);
   const connectionHoverTargetRef = useRef<ConnectionHoverTarget | null>(null);
   const achievementStateRef = useRef<AchievementState>(achievementState);
   const achievementsLoadedRef = useRef(false);
@@ -903,15 +1307,57 @@ function App(): ReactElement {
   const settingsSaveRequestedRef = useRef(false);
   const assistantRunInFlightRef = useRef(false);
   const promptOutputRunInFlightRef = useRef(new Set<string>());
+  const modelCallRunInFlightRef = useRef(new Set<string>());
+  const generationRunInFlightRef = useRef(new Set<string>());
+  const depthRunInFlightRef = useRef(new Set<string>());
   const accessibilityStartupPromptShownRef = useRef(false);
   const accessibilityPromptDismissedRef = useRef(false);
   const [taskRunModeOverride, setTaskRunModeOverride] = useState<{ nodeId: string; mode: RunMode } | null>(null);
   const t = useMemo(() => createTranslator(language), [language]);
 
+  useEffect(() => {
+    if (!project || !scatterDocument) return;
+    const canvasId = project.canvasId || scatterDocument.canvasId || "";
+    const currentNodes = useScatterStore.getState().nodes;
+    for (const node of currentNodes) {
+      if (node.data.nodeKind !== "depth-conversion"
+        || !["preparing", "converting", "cpu-fallback"].includes(node.data.depthStatus || "")
+        || depthRunInFlightRef.current.has(`${project.path}\u0000${canvasId}\u0000${node.id}`)) continue;
+      updateNodeData(node.id, {
+        depthStatus: "error",
+        depthProgress: undefined,
+        depthError: t("workflow.depthInterrupted")
+      });
+    }
+  }, [nodes, project, scatterDocument, t, updateNodeData]);
+
+  useEffect(() => {
+    setCanvasTitleDraft(project?.canvasName || project?.name || "");
+    setCanvasTitleEditing(false);
+  }, [project?.path, project?.canvasId]);
+
+  useEffect(() => {
+    // Keep failures visible until dismissed; a short-lived toast made pre-submit
+    // errors easy to miss, especially when no remote job ID was ever created.
+    if (!viggleRunFeedback || viggleRunFeedback.tone !== "positive") return undefined;
+    const timer = window.setTimeout(() => setViggleRunFeedback(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [viggleRunFeedback]);
+
   const selectedNode = useMemo(
     () => nodes.find((node) => node.id === selectedNodeId) || null,
     [nodes, selectedNodeId]
   );
+  const timelineEditorNode = useMemo(
+    () => timelineEditorNodeId ? nodes.find((node) => node.id === timelineEditorNodeId && node.data.nodeKind === "multitrack-editor") || null : null,
+    [nodes, timelineEditorNodeId]
+  );
+  const timelineConnectedAttachments = useMemo(() => {
+    if (!timelineEditorNodeId) return [] as Attachment[];
+    return edges.filter((edge) => edge.target === timelineEditorNodeId)
+      .flatMap((edge) => nodes.find((node) => node.id === edge.source)?.data.attachments || [])
+      .filter((attachment) => attachment.kind === "video" || attachment.kind === "audio");
+  }, [edges, nodes, timelineEditorNodeId]);
 
   const selectedRunModeOverride = taskRunModeOverride && taskRunModeOverride.nodeId === selectedNode?.id ? taskRunModeOverride.mode : null;
   const selectedRunMode = selectedRunModeOverride ?? selectedNode?.data.runMode ?? "flow";
@@ -934,7 +1380,6 @@ function App(): ReactElement {
   const isCanvasView = activeView === "canvas";
   const isAchievementsView = activeView === "achievements";
   const isResultsView = activeView === "results";
-  const isModelsView = activeView === "models";
   const panModeActive = canvasTool === "pan" || spacePanActive;
   const effectiveTranslucentBackground = !isWindows && translucentBackground;
 
@@ -1018,7 +1463,7 @@ function App(): ReactElement {
   const markdownResult = useMemo(
     () =>
       project && selectedNode
-        ? buildMarkdown(nodes, edges, selectedNode.id, "flow", project.name, project.path, language)
+        ? buildMarkdown(nodes, edges, selectedNode.id, "flow", project.canvasName || project.name, project.path, language)
         : {
             markdown: "",
             nodes: [],
@@ -1030,19 +1475,69 @@ function App(): ReactElement {
     [edges, language, nodes, project, selectedNode]
   );
 
-  const flowNodeIdsKey = useMemo(() => nodes.map((node) => node.id).join("\u0000"), [nodes]);
+  const historyPreviewActive = historyPreview !== null;
+  historyPreviewActiveRef.current = historyPreviewActive;
+  const displayNodes = historyPreview?.document.nodes ?? nodes;
+  const displayEdges = historyPreview?.document.edges ?? edges;
+  const displayGroups = historyPreview?.document.groups ?? groups;
+  const displayViewport = historyPreviewViewport ?? historyPreview?.document.viewport ?? canvasViewport;
+  const clippingSections = useMemo(() => displayGroups
+    .filter((group) => group.appearance?.clipContent)
+    .map((group) => ({
+      memberIds: new Set(collectGroupMemberIds(group.id, displayGroups)),
+      bounds: groupFrameBox(group, displayNodes, displayGroups, (node) => nodeBounds(node))
+    }))
+    .filter((section): section is { memberIds: Set<string>; bounds: NonNullable<typeof section.bounds> } => Boolean(section.bounds)),
+  [displayGroups, displayNodes]);
+  const flowNodeIdsKey = useMemo(() => displayNodes.map((node) => node.id).join("\u0000"), [displayNodes]);
   const flowNodeIds = useMemo(() => new Set(flowNodeIdsKey ? flowNodeIdsKey.split("\u0000") : []), [flowNodeIdsKey]);
-  const traceEdgeId = hoveredEdgeId || selectedEdgeIds[selectedEdgeIds.length - 1] || null;
+  const traceEdgeId = historyPreviewActive ? null : hoveredEdgeId || selectedEdgeIds[selectedEdgeIds.length - 1] || null;
   const tracedEndpointIds = useMemo(() => {
-    const edge = traceEdgeId ? edges.find((candidate) => candidate.id === traceEdgeId) : undefined;
+    const edge = traceEdgeId ? displayEdges.find((candidate) => candidate.id === traceEdgeId) : undefined;
     return new Set(edge ? [edge.source, edge.target] : []);
-  }, [edges, traceEdgeId]);
+  }, [displayEdges, traceEdgeId]);
   const flowNodes = useMemo(
-    () => nodes.map((node) => ({
-      ...node,
-      className: [(node as ScatterNode & { className?: string }).className, tracedEndpointIds.has(node.id) ? "is-link-trace-endpoint" : ""].filter(Boolean).join(" ")
-    })) as Node[],
-    [nodes, tracedEndpointIds]
+    () => {
+      const previousCache = flowNodeCacheRef.current;
+      const nextCache = new Map<string, { source: ScatterNode; signature: string; output: Node<ScatterNodeData> }>();
+      const clipBoundsByNodeId = new Map<string, CanvasBox[]>();
+      for (const section of clippingSections) {
+        for (const memberId of section.memberIds) {
+          const bounds = clipBoundsByNodeId.get(memberId) || [];
+          bounds.push(section.bounds);
+          clipBoundsByNodeId.set(memberId, bounds);
+        }
+      }
+      const result = displayNodes.map((node) => {
+      const baseNode = node as Node<ScatterNodeData>;
+      const clips = clipBoundsByNodeId.get(node.id) || [];
+      let style: CSSProperties | undefined;
+      if (clips.length) {
+        const size = nodeBounds(node);
+        const left = Math.max(node.position.x, ...clips.map((box) => box.x));
+        const top = Math.max(node.position.y, ...clips.map((box) => box.y));
+        const right = Math.min(node.position.x + size.width, ...clips.map((box) => box.x + box.width));
+        const bottom = Math.min(node.position.y + size.height, ...clips.map((box) => box.y + box.height));
+        const insetTop = Math.max(0, Math.min(size.height, top - node.position.y));
+        const insetRight = Math.max(0, Math.min(size.width, node.position.x + size.width - right));
+        const insetBottom = Math.max(0, Math.min(size.height, node.position.y + size.height - bottom));
+        const insetLeft = Math.max(0, Math.min(size.width, left - node.position.x));
+        style = { ...baseNode.style, clipPath: `inset(${insetTop}px ${insetRight}px ${insetBottom}px ${insetLeft}px)` };
+      }
+      const selected = historyPreviewActive ? false : node.selected;
+      const className = [(node as ScatterNode & { className?: string }).className, tracedEndpointIds.has(node.id) ? "is-link-trace-endpoint" : ""].filter(Boolean).join(" ");
+      const signature = JSON.stringify([selected, className, style ?? baseNode.style ?? null]);
+      const cached = previousCache.get(node.id);
+      const output = cached?.source === node && cached.signature === signature
+        ? cached.output
+        : { ...node, ...(style ? { style } : {}), selected, className } as Node<ScatterNodeData>;
+      nextCache.set(node.id, { source: node, signature, output });
+      return output;
+    });
+      flowNodeCacheRef.current = nextCache;
+      return result as Node[];
+    },
+    [clippingSections, displayNodes, historyPreviewActive, tracedEndpointIds]
   );
 
   const updateEdgeRoutePoints = useCallback((edgeId: string, routePoints: Array<{ x: number; y: number }>) => {
@@ -1103,65 +1598,32 @@ function App(): ReactElement {
 
   const flowEdges = useMemo(() => {
     const activeNodeIds = new Set(
-      [selectedNodeId, hoveredNodeId, connectionPreview?.sourceId, connectionPreview?.targetId].filter(Boolean) as string[]
+      (historyPreviewActive ? [] : [selectedNodeId, hoveredNodeId, connectionPreview?.sourceId, connectionPreview?.targetId]).filter(Boolean) as string[]
     );
     const hasFocusedConnection = Boolean(traceEdgeId || activeNodeIds.size);
-    const nodesById = new Map(nodes.map((node) => [node.id, node]));
-    const validEdges = edges.filter((edge) => flowNodeIds.has(edge.source) && flowNodeIds.has(edge.target));
-    const canSelectEdges = !shiftSelectionActive;
+    const validEdges = displayEdges.filter((edge) => flowNodeIds.has(edge.source) && flowNodeIds.has(edge.target));
+    const canSelectEdges = !historyPreviewActive && !shiftSelectionActive;
     const renderedEdges = validEdges.map((edge) => ({
       ...edge,
       type: "scatter",
+      reconnectable: !historyPreviewActive,
       selectable: canSelectEdges,
       selected: canSelectEdges && selectedEdgeIds.includes(edge.id),
       data: (() => {
-        const sourceNode = nodesById.get(edge.source);
-        const targetNode = nodesById.get(edge.target);
         const isTracedEdge = traceEdgeId === edge.id;
         const isConnectedToFocus = !traceEdgeId && (activeNodeIds.has(edge.source) || activeNodeIds.has(edge.target));
-        const fieldLabelKey = {
-          appearance: "canvas.portAppearance",
-          outfit: "canvas.portOutfit",
-          scene: "canvas.portScene",
-          lighting: "canvas.portLighting",
-          props: "canvas.portProps",
-          "target-video": "canvas.portTargetVideo",
-          "depth-video": "canvas.portDepthVideo"
-        } as const;
-        const handleLabel = (node: ScatterNode | undefined, handleId: string | undefined, direction: "input" | "output"): string => {
-          if (handleId?.startsWith("category:")) {
-            const categoryId = handleId.slice("category:".length);
-            const category = node?.data.replicationCategoryFields?.find((field) => field.id === categoryId);
-            if (category?.title) return category.title;
-          }
-          if (handleId?.startsWith("field:")) {
-            const fieldId = handleId.slice("field:".length);
-            const labelKey = fieldLabelKey[fieldId as keyof typeof fieldLabelKey];
-            if (labelKey) return t(labelKey);
-          }
-          if (handleId) return handleId;
-          return t(direction === "output" ? "canvas.connectionOutput" : "canvas.connectionInput");
-        };
-        const endpointName = (node: ScatterNode | undefined, handleId: string | undefined, direction: "input" | "output"): string => {
-          const title = node?.data.title?.trim() || t("canvas.unnamedNode");
-          return `${title} · ${handleLabel(node, handleId, direction)}`;
-        };
 
         return {
-          active: selectedEdgeIds.includes(edge.id) || isTracedEdge || isConnectedToFocus,
-          dimmed: hasFocusedConnection && !isTracedEdge && !isConnectedToFocus && !selectedEdgeIds.includes(edge.id),
-          traceLabel: isTracedEdge
-            ? `${endpointName(sourceNode, edge.sourceHandle, "output")} → ${endpointName(targetNode, edge.targetHandle, "input")}`
-            : undefined,
+          active: !historyPreviewActive && (selectedEdgeIds.includes(edge.id) || isTracedEdge || isConnectedToFocus),
+          dimmed: !historyPreviewActive && hasFocusedConnection && !isTracedEdge && !isConnectedToFocus && !selectedEdgeIds.includes(edge.id),
           routePointLabel: t("canvas.routePointLabel"),
-          routePointHint: t("canvas.routePointHint"),
           routePoints: edge.routePoints,
           onRoutePointsChange: (points: Array<{ x: number; y: number }>) => updateEdgeRoutePoints(edge.id, points)
         };
       })()
     })) as Edge[];
 
-    if (connectionPreview && flowNodeIds.has(connectionPreview.sourceId) && flowNodeIds.has(connectionPreview.targetId)) {
+    if (!historyPreviewActive && connectionPreview && flowNodeIds.has(connectionPreview.sourceId) && flowNodeIds.has(connectionPreview.targetId)) {
       renderedEdges.push({
         id: CONNECTION_PREVIEW_EDGE_ID,
         source: connectionPreview.sourceId,
@@ -1175,10 +1637,10 @@ function App(): ReactElement {
     }
 
     return renderedEdges;
-  }, [connectionPreview, edges, flowNodeIds, hoveredNodeId, nodes, selectedEdgeIds, selectedNodeId, shiftSelectionActive, t, traceEdgeId, updateEdgeRoutePoints]);
+  }, [connectionPreview, displayEdges, flowNodeIds, historyPreviewActive, hoveredNodeId, selectedEdgeIds, selectedNodeId, shiftSelectionActive, t, traceEdgeId, updateEdgeRoutePoints]);
 
   useEffect(() => {
-    if (drawer === "markdown" && !selectedNode) {
+    if ((drawer === "markdown" || drawer === "node") && !selectedNode) {
       setDrawer(null);
     }
   }, [drawer, selectedNode, setDrawer]);
@@ -1224,13 +1686,14 @@ function App(): ReactElement {
     async (projectPath: string) => {
       const removesCurrentProject = project?.path === projectPath;
       const currentDocumentKey =
-        removesCurrentProject && project ? documentContentKey(project.name, nodes, edges, groups, scatterDocument?.executionMode) : lastSavedDocumentKeyRef.current;
+        removesCurrentProject && project ? documentContentKey(project.canvasName || project.name, nodes, edges, groups, scatterDocument?.executionMode, modelLibrary, project.canvasId, canvasViewport) : lastSavedDocumentKeyRef.current;
       if (removesCurrentProject && saveTimerRef.current) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
       if (removesCurrentProject) {
-        loadedProjectPathRef.current = null;
+        loadedProjectIdentityRef.current = null;
+        skipNextAutosaveIdentityRef.current = null;
         lastSavedDocumentKeyRef.current = null;
       }
 
@@ -1244,13 +1707,13 @@ function App(): ReactElement {
         setStatus(t("status.removedRecent"));
       } catch (error) {
         if (removesCurrentProject && useScatterStore.getState().project?.path === projectPath) {
-          loadedProjectPathRef.current = projectPath;
+          loadedProjectIdentityRef.current = project ? projectCanvasIdentity(project) : null;
           lastSavedDocumentKeyRef.current = currentDocumentKey;
         }
         setStatus(error instanceof Error ? error.message : t("status.removeRecentFailed"));
       }
     },
-    [clearProject, edges, groups, nodes, project, refreshAchievements, scatterDocument?.executionMode, setStatus, t]
+    [canvasViewport, clearProject, edges, groups, modelLibrary, nodes, project, refreshAchievements, scatterDocument?.executionMode, setStatus, t]
   );
 
   const reorderRecentProjects = useCallback(
@@ -1284,9 +1747,13 @@ function App(): ReactElement {
     setTranslucentBackground(values.translucentBackground);
     setAssistantProvider(values.assistantProvider);
     setAssistantProviderOnboardingCompleted(values.assistantProviderOnboardingCompleted);
+    setModelCallDefaultProvider(values.modelCallDefaultProvider);
+    setModelCallDefaultModel(values.modelCallDefaultModel);
+    setModelCallDefaultBaseUrl(values.modelCallDefaultBaseUrl);
     setPixverseImageDefaultModel(values.pixverseImageDefaultModel);
+    setCommittedPixverseHiddenModels(values.pixverseHiddenModels);
     setCommittedPixverseImageDefaultModel(values.pixverseImageDefaultModel);
-  }, [setCommittedPixverseImageDefaultModel]);
+  }, [setCommittedPixverseHiddenModels, setCommittedPixverseImageDefaultModel]);
 
   const previewSettingsValues = useCallback((values: SettingsValues): void => {
     setThemePreference(values.themePreference);
@@ -1294,7 +1761,11 @@ function App(): ReactElement {
     setTranslucentBackground(values.translucentBackground);
     setAssistantProvider(values.assistantProvider);
     setAssistantProviderOnboardingCompleted(values.assistantProviderOnboardingCompleted);
-  }, []);
+    setModelCallDefaultProvider(values.modelCallDefaultProvider);
+    setModelCallDefaultModel(values.modelCallDefaultModel);
+    setModelCallDefaultBaseUrl(values.modelCallDefaultBaseUrl);
+    setCommittedPixverseHiddenModels(values.pixverseHiddenModels);
+  }, [setCommittedPixverseHiddenModels]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1333,10 +1804,14 @@ function App(): ReactElement {
       translucentBackground,
       assistantProvider,
       assistantProviderOnboardingCompleted,
-      pixverseImageDefaultModel
+      modelCallDefaultProvider,
+      modelCallDefaultModel,
+      modelCallDefaultBaseUrl,
+      pixverseImageDefaultModel,
+      pixverseHiddenModels
     };
     setSettingsOpen(true);
-  }, [assistantProvider, assistantProviderOnboardingCompleted, language, pixverseImageDefaultModel, themePreference, translucentBackground]);
+  }, [assistantProvider, assistantProviderOnboardingCompleted, language, modelCallDefaultBaseUrl, modelCallDefaultModel, modelCallDefaultProvider, pixverseHiddenModels, pixverseImageDefaultModel, themePreference, translucentBackground]);
 
   const handleSettingsOpenChange = useCallback(
     (open: boolean): void => {
@@ -1386,12 +1861,16 @@ function App(): ReactElement {
         translucentBackground,
         assistantProvider: nextAssistantProvider,
         assistantProviderOnboardingCompleted: true,
-        pixverseImageDefaultModel
+        modelCallDefaultProvider,
+        modelCallDefaultModel,
+        modelCallDefaultBaseUrl,
+        pixverseImageDefaultModel,
+        pixverseHiddenModels
       });
       applySettingsValues(savedSettings);
       setAssistantProviderPreferenceOpen(false);
     },
-    [applySettingsValues, language, pixverseImageDefaultModel, themePreference, translucentBackground]
+    [applySettingsValues, language, modelCallDefaultBaseUrl, modelCallDefaultModel, modelCallDefaultProvider, pixverseHiddenModels, pixverseImageDefaultModel, themePreference, translucentBackground]
   );
 
   const dismissAssistantProviderPreference = useCallback(async (): Promise<void> => {
@@ -1401,11 +1880,15 @@ function App(): ReactElement {
       translucentBackground,
       assistantProvider,
       assistantProviderOnboardingCompleted: true,
-      pixverseImageDefaultModel
+      modelCallDefaultProvider,
+      modelCallDefaultModel,
+      modelCallDefaultBaseUrl,
+      pixverseImageDefaultModel,
+      pixverseHiddenModels
     });
     applySettingsValues(savedSettings);
     setAssistantProviderPreferenceOpen(false);
-  }, [applySettingsValues, assistantProvider, language, pixverseImageDefaultModel, themePreference, translucentBackground]);
+  }, [applySettingsValues, assistantProvider, language, modelCallDefaultBaseUrl, modelCallDefaultModel, modelCallDefaultProvider, pixverseHiddenModels, pixverseImageDefaultModel, themePreference, translucentBackground]);
 
   const refreshAccessibilityPermission = useCallback(async (): Promise<boolean> => {
     if (!supportsMacAutomation) {
@@ -1619,6 +2102,7 @@ function App(): ReactElement {
         accessibilityPermissionOpen ||
         settingsOpen ||
         searchOpen ||
+        shortcutsOpen ||
         isEditableTarget(event.target)
       );
     }
@@ -1677,7 +2161,7 @@ function App(): ReactElement {
       window.removeEventListener("blur", resetTransientCanvasKeys);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, [accessibilityPermissionOpen, assistantProviderPreferenceOpen, isCanvasView, searchOpen, settingsOpen]);
+  }, [accessibilityPermissionOpen, assistantProviderPreferenceOpen, isCanvasView, searchOpen, settingsOpen, shortcutsOpen]);
 
   useEffect(() => {
     if (isCanvasView && !assistantProviderPreferenceOpen && !accessibilityPermissionOpen && !settingsOpen && !searchOpen) return;
@@ -1685,14 +2169,119 @@ function App(): ReactElement {
     setShiftSelectionActive(false);
   }, [accessibilityPermissionOpen, assistantProviderPreferenceOpen, isCanvasView, searchOpen, settingsOpen]);
 
+  const saveDocumentSnapshot = useCallback(async (targetProject: ScatterProjectInfo, document: ScatterDocument, documentKey: string) => {
+    const identity = projectCanvasIdentity(targetProject);
+    if (loadedProjectIdentityRef.current !== identity) return false;
+    if (!useScatterStore.getState().project || projectCanvasIdentity(useScatterStore.getState().project!) !== identity) return false;
+
+    setSaving(true);
+    try {
+      await window.scatter.saveDocument(targetProject.path, document);
+      const latest = latestDocumentSnapshotRef.current;
+      const latestKey = latest?.identity === identity
+        ? documentContentKey(
+            latest.projectName,
+            latest.nodes,
+            latest.edges,
+            latest.groups,
+            latest.executionMode,
+            latest.modelLibrary,
+            latest.project.canvasId,
+            latest.viewport
+          )
+        : null;
+      if (latestKey === documentKey) {
+        lastSavedDocumentKeyRef.current = documentKey;
+        setStatus(t("status.saved"));
+      }
+      return true;
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : t("status.saveFailed"));
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }, [setSaving, setStatus, t]);
+
+  const retryCanvasSave = useCallback((identity: string): void => {
+    if (saveTimerRef.current) return;
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      if (nodeDragActiveRef.current) return;
+      const snapshot = latestDocumentSnapshotRef.current;
+      if (!snapshot || snapshot.identity !== identity) return;
+      const document = toDocument(
+        snapshot.projectName,
+        snapshot.nodes,
+        snapshot.edges,
+        snapshot.groups,
+        snapshot.executionMode,
+        snapshot.modelLibrary,
+        snapshot.project.canvasId,
+        snapshot.viewport
+      );
+      const documentKey = documentContentKeyFromDocument(document);
+      if (documentKey !== lastSavedDocumentKeyRef.current) {
+        void saveDocumentSnapshot(snapshot.project, document, documentKey);
+      }
+    }, CANVAS_AUTOSAVE_DEBOUNCE_MS);
+  }, [saveDocumentSnapshot]);
+
+  const flushCurrentCanvasSave = useCallback(async (): Promise<void> => {
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = null;
+
+    while (true) {
+      const snapshot = latestDocumentSnapshotRef.current;
+      if (!snapshot || loadedProjectIdentityRef.current !== snapshot.identity) return;
+      const document = toDocument(
+        snapshot.projectName,
+        snapshot.nodes,
+        snapshot.edges,
+        snapshot.groups,
+        snapshot.executionMode,
+        snapshot.modelLibrary,
+        snapshot.project.canvasId,
+        snapshot.viewport
+      );
+      const documentKey = documentContentKeyFromDocument(document);
+      if (documentKey !== lastSavedDocumentKeyRef.current) {
+        const saved = await saveDocumentSnapshot(snapshot.project, document, documentKey);
+        if (!saved) {
+          retryCanvasSave(snapshot.identity);
+          throw new Error(t("status.saveFailed"));
+        }
+      }
+
+      const latest = latestDocumentSnapshotRef.current;
+      if (!latest || latest.identity !== snapshot.identity) return;
+      const latestKey = documentContentKey(
+        latest.projectName,
+        latest.nodes,
+        latest.edges,
+        latest.groups,
+        latest.executionMode,
+        latest.modelLibrary,
+        latest.project.canvasId,
+        latest.viewport
+      );
+      if (latestKey === documentKey) return;
+    }
+  }, [retryCanvasSave, saveDocumentSnapshot, t]);
+
   const hydrateProject = useCallback(
     async (result: OpenProjectResult | null) => {
       if (!result) return;
       const shouldRevealCanvas = useScatterStore.getState().project === null;
-      loadedProjectPathRef.current = result.project.path;
-      skipNextAutosavePathRef.current = result.project.path;
-      lastSavedDocumentKeyRef.current = documentContentKey(result.project.name, result.document.nodes, result.document.edges, result.document.groups ?? [], result.document.executionMode, result.document.modelLibrary ?? []);
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+      const identity = projectCanvasIdentity(result.project);
+      loadedProjectIdentityRef.current = identity;
+      skipNextAutosaveIdentityRef.current = identity;
+      lastSavedDocumentKeyRef.current = documentContentKey(result.document.projectName, result.document.nodes, result.document.edges, result.document.groups ?? [], result.document.executionMode, result.document.modelLibrary ?? [], result.document.canvasId, result.document.viewport);
       setModelLibrary(result.document.modelLibrary ?? []);
+      setCanvasViewport(result.document.viewport);
+      setViewportZoom(result.document.viewport.zoom);
       setActiveView("canvas");
       setCanvasRevealActive(shouldRevealCanvas);
       const document = {
@@ -1700,41 +2289,41 @@ function App(): ReactElement {
         nodes: normalizeReferenceNodes(result.document.nodes, result.document.edges)
       };
       setProjectDocument(result.project, document);
-      setStatus(t("app.openedProject", { name: result.project.name }));
+      window.requestAnimationFrame(() => {
+        void flowInstanceRef.current?.setViewport(result.document.viewport, { duration: 0 });
+      });
+      setStatus(t("app.openedProject", { name: result.project.canvasName || result.project.name }));
       await Promise.all([refreshRecentProjects(), refreshAchievements({ notify: true })]);
     },
     [normalizeReferenceNodes, refreshAchievements, refreshRecentProjects, setProjectDocument, setStatus, t]
   );
 
-  const createProject = useCallback(() => {
-    void window.scatter.createProject().then(hydrateProject);
-  }, [hydrateProject]);
+  useEffect(() => window.scatter.onViggleRunRecoveryUpdate((record: ViggleDurableRunRecord) => {
+    const current = useScatterStore.getState();
+    if (current.project?.path !== record.tracking.projectPath) return;
+    if (current.project?.canvasId !== record.tracking.canvasId || !current.document) return;
+    const reconciled = reconcileViggleRunJournal(current.document, [record]);
+    if (JSON.stringify(reconciled.nodes) === JSON.stringify(current.document.nodes) && JSON.stringify(reconciled.edges) === JSON.stringify(current.document.edges)) return;
+    current.replaceCanvasLive({ nodes: reconciled.nodes, edges: reconciled.edges });
+  }), [project?.path]);
 
-  const createReplicationDemo = useCallback(async () => {
-    try {
-      const result = await window.scatter.createProject();
-      if (!result) return;
-      const active = useScatterStore.getState();
-      const isCurrentPreviewDemo = active.project?.path === result.project.path
-        && active.document?.executionMode === "preview-only"
-        && active.project.path.endsWith("/照片与视频模板复刻闭环演示");
-      if (!isCurrentPreviewDemo && (result.document.nodes.length > 0 || result.document.edges.length > 0)) {
-        setStatus("该文件夹已有画布内容。请选择一个新的空文件夹来创建独立演示，以免覆盖现有项目。");
-        return;
-      }
-      const demoDocument = createTemplateReplicationDemoDocument();
-      const savedDocument = await window.scatter.saveDocument(result.project.path, demoDocument);
-      await hydrateProject({
-        project: { ...result.project, name: demoDocument.projectName },
-        document: savedDocument
-      });
-    } catch (error) {
-      setStatus(error instanceof Error ? error.message : "创建复刻流程演示失败。");
-    }
-  }, [hydrateProject, setStatus]);
+  const handleGitHubCanvasImported = useCallback(async (result: OpenProjectResult, omittedLocalMedia: number): Promise<void> => {
+    await flushCurrentCanvasSave();
+    await hydrateProject(result);
+    setStatus(omittedLocalMedia > 0
+      ? t("canvas.shareLocalMediaOmitted", { count: omittedLocalMedia })
+      : t("canvas.shareImported"));
+  }, [flushCurrentCanvasSave, hydrateProject, setStatus, t]);
+
+  const createProject = useCallback(() => {
+    void flushCurrentCanvasSave()
+      .then(() => window.scatter.createProject())
+      .then(hydrateProject)
+      .catch((error) => setStatus(error instanceof Error ? error.message : t("status.saveFailed")));
+  }, [flushCurrentCanvasSave, hydrateProject, setStatus, t]);
 
   const openRecentProject = useCallback(
-    async (projectPath: string) => {
+    async (projectPath: string, canvasId?: string) => {
       const recentProject = recentProjects.find((item) => item.path === projectPath);
       if (recentProject?.missing) {
         setStatus(t("status.projectMissing"));
@@ -1742,14 +2331,76 @@ function App(): ReactElement {
       }
 
       try {
-        await hydrateProject(await window.scatter.openKnownProject(projectPath));
+        await flushCurrentCanvasSave();
+        await hydrateProject(await window.scatter.openKnownProject(projectPath, canvasId));
       } catch (error) {
         await refreshRecentProjects();
         setStatus(error instanceof Error ? error.message : t("status.projectMissing"));
       }
     },
-    [hydrateProject, recentProjects, refreshRecentProjects, setStatus, t]
+    [flushCurrentCanvasSave, hydrateProject, recentProjects, refreshRecentProjects, setStatus, t]
   );
+
+  const createCanvasForProject = useCallback(async (projectPath?: string): Promise<void> => {
+    try {
+      await flushCurrentCanvasSave();
+      const result = projectPath
+        ? await window.scatter.createCanvas(projectPath)
+        : await window.scatter.createStandaloneCanvas();
+      await hydrateProject(result);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : t("status.saveFailed"));
+    }
+  }, [flushCurrentCanvasSave, hydrateProject, setStatus, t]);
+
+  const renameProjectFromSidebar = useCallback(async (projectPath: string, name: string): Promise<void> => {
+    try {
+      setRecentProjects(await window.scatter.renameProject(projectPath, name));
+      if (project?.path === projectPath) renameProjectName(name);
+      setStatus(t("status.projectRenamed"));
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : t("status.projectRenameFailed"));
+    }
+  }, [project, renameProjectName, setStatus, t]);
+
+  const renameCanvasFromSidebar = useCallback(async (projectPath: string, canvasId: string, name: string): Promise<void> => {
+    try {
+      setRecentProjects(await window.scatter.renameCanvas(projectPath, canvasId, name));
+      if (project?.path === projectPath && project.canvasId === canvasId) renameCanvasName(name);
+      setStatus(t("status.canvasRenamed"));
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : t("status.canvasRenameFailed"));
+    }
+  }, [project, renameCanvasName, setStatus, t]);
+
+  const reorderCanvasesFromSidebar = useCallback(async (projectPath: string, canvasIds: string[]): Promise<void> => {
+    try {
+      setRecentProjects(await window.scatter.reorderCanvases(projectPath, canvasIds));
+      setStatus(t("status.canvasOrderSaved"));
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : t("status.canvasOrderSaveFailed"));
+    }
+  }, [setRecentProjects, setStatus, t]);
+
+  const deleteCanvasFromSidebar = useCallback(async (projectPath: string, canvasId: string): Promise<void> => {
+    const deletesCurrentCanvas = project?.path === projectPath && project.canvasId === canvasId;
+    try {
+      if (deletesCurrentCanvas) await flushCurrentCanvasSave();
+      const updatedProjects = await window.scatter.deleteCanvas(projectPath, canvasId);
+      setRecentProjects(updatedProjects);
+      if (deletesCurrentCanvas) {
+        const updatedProject = updatedProjects.find((item) => item.path === projectPath);
+        if (updatedProject?.activeCanvasId) {
+          await hydrateProject(await window.scatter.openKnownProject(projectPath, updatedProject.activeCanvasId));
+        } else {
+          clearProject();
+        }
+      }
+      setStatus(t("status.canvasDeleted"));
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : t("status.canvasDeleteFailed"));
+    }
+  }, [clearProject, flushCurrentCanvasSave, hydrateProject, project, setStatus, t]);
 
   const openAchievements = useCallback((): void => {
     setActiveView("achievements");
@@ -1761,42 +2412,81 @@ function App(): ReactElement {
     closeAchievementToast();
   }, [closeAchievementToast, openAchievements]);
 
-  const saveDocumentSnapshot = useCallback(async (targetProject: ScatterProjectInfo, document: ScatterDocument) => {
-    if (loadedProjectPathRef.current !== targetProject.path) return;
-    if (useScatterStore.getState().project?.path !== targetProject.path) return;
-
-    setSaving(true);
+  const moveCanvasFromSidebar = useCallback(async (sourcePath: string, canvasId: string, targetPath: string): Promise<void> => {
     try {
-      await window.scatter.saveDocument(targetProject.path, document);
-      lastSavedDocumentKeyRef.current = documentContentKey(document.projectName, document.nodes, document.edges, document.groups ?? [], document.executionMode);
-      setStatus(t("status.saved"));
+      if (project?.path === sourcePath && project.canvasId === canvasId) {
+        await flushCurrentCanvasSave();
+      }
+      await hydrateProject(await window.scatter.moveCanvas(sourcePath, canvasId, targetPath));
+      setStatus(t("status.canvasMoved"));
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : t("status.saveFailed"));
-    } finally {
-      setSaving(false);
+      await refreshRecentProjects();
+      setStatus(error instanceof Error ? error.message : t("status.canvasMoveFailed"));
     }
-  }, [setSaving, setStatus, t]);
+  }, [flushCurrentCanvasSave, hydrateProject, project, refreshRecentProjects, setStatus, t]);
 
   useEffect(() => {
-    if (!project || loadedProjectPathRef.current !== project.path) return;
+    if (!project || loadedProjectIdentityRef.current !== projectCanvasIdentity(project)) return;
     if (nodeDragActiveRef.current) return;
-    if (skipNextAutosavePathRef.current === project.path) {
-      skipNextAutosavePathRef.current = null;
+    const identity = projectCanvasIdentity(project);
+    if (skipNextAutosaveIdentityRef.current === identity) {
+      skipNextAutosaveIdentityRef.current = null;
       return;
     }
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-    const nextDocument = toDocument(project.name, nodes, edges, groups, scatterDocument?.executionMode, modelLibrary);
-    const documentKey = documentContentKey(project.name, nodes, edges, groups, scatterDocument?.executionMode, modelLibrary);
-    if (documentKey === lastSavedDocumentKeyRef.current) return;
-    const targetProject = project;
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null;
-      void saveDocumentSnapshot(targetProject, nextDocument);
-    }, 550);
+      if (nodeDragActiveRef.current) return;
+      const snapshot = latestDocumentSnapshotRef.current;
+      if (!snapshot || snapshot.identity !== identity) return;
+      const nextDocument = toDocument(
+        snapshot.projectName,
+        snapshot.nodes,
+        snapshot.edges,
+        snapshot.groups,
+        snapshot.executionMode,
+        snapshot.modelLibrary,
+        snapshot.project.canvasId,
+        snapshot.viewport
+      );
+      const documentKey = documentContentKeyFromDocument(nextDocument);
+      if (documentKey === lastSavedDocumentKeyRef.current) return;
+      void saveDocumentSnapshot(snapshot.project, nextDocument, documentKey);
+    }, CANVAS_AUTOSAVE_DEBOUNCE_MS);
     return () => {
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     };
-  }, [nodes, edges, groups, project, scatterDocument?.executionMode, modelLibrary, saveDocumentSnapshot]);
+  }, [nodes, edges, groups, project, scatterDocument?.executionMode, modelLibrary, canvasViewport, saveDocumentSnapshot]);
+
+  useEffect(() => {
+    if (!project) return;
+    const targetProject = project;
+    const identity = projectCanvasIdentity(targetProject);
+    const checkpoint = (): void => {
+      const current = latestDocumentSnapshotRef.current;
+      if (!current || current.identity !== identity) return;
+      const createHistoryVersion = (window.scatter as { createAutosaveHistoryVersion?: typeof window.scatter.createAutosaveHistoryVersion } | undefined)?.createAutosaveHistoryVersion;
+      if (typeof createHistoryVersion !== "function") return;
+      const document = toDocument(
+        current.projectName,
+        current.nodes,
+        current.edges,
+        current.groups,
+        current.executionMode,
+        current.modelLibrary,
+        current.project.canvasId,
+        current.viewport
+      );
+      void createHistoryVersion(targetProject.path, document).then((version) => {
+        if (version && loadedProjectIdentityRef.current === identity) {
+          setHistoryRefreshKey((value) => value + 1);
+        }
+      }).catch(() => undefined);
+    };
+    checkpoint();
+    const timer = window.setInterval(checkpoint, 60_000);
+    return () => window.clearInterval(timer);
+  }, [project]);
 
   const getVisibleCanvasCenterPosition = useCallback((): FlowPosition => {
     const canvasRect = canvasShellRef.current?.getBoundingClientRect();
@@ -1827,19 +2517,37 @@ function App(): ReactElement {
       : findOpenPositionNear(getVisibleCanvasCenterPosition(), nodes);
     const titles: Partial<Record<WorkflowNodeKind, string>> = {
       "generic-prompt": t("workflow.genericPromptNode"),
+      "model-call": t("workflow.modelCallNode"),
+      "text-output": t("workflow.modelCallOutputNode"),
       "replication-comparison": t("workflow.replicationComparisonNode"),
       "seedance-generation": t("workflow.seedanceGenerationNode"),
+      "media-reference": t("workflow.mediaNode"),
       "image-reference": t("workflow.imageNode"),
       "video-reference": t("workflow.videoNode"),
+      "audio-reference": t("workflow.audioNode"),
       "reference-binding": t("workflow.referenceBindingNode"),
       "role-binding": t("workflow.roleBindingNode"),
       "depth-conversion": t("workflow.depthNode"),
+      "audio-extract": t("workflow.audioExtractNode"),
+      "video-processing": t("workflow.videoProcessingNode"),
+      "video-first-frame-replace": t("workflow.firstFrameReplaceNode"),
       "pixverse-generation": t("workflow.pixverseGenerationNode"),
-      "viggle-remake": t("workflow.viggleRemakeNode")
+      "pixverse-image-generation": t("workflow.pixverseImageGenerationNode"),
+      "pixverse-video-generation": t("workflow.pixverseVideoGenerationNode"),
+      "viggle-remake": t("workflow.viggleRemakeNode"),
+      "viggle-image-generation": t("workflow.viggleImageGenerationNode"),
+      "viggle-swap-demo": t("workflow.viggleSwapDemoNode"),
+      "viggle-swap-demo2": t("workflow.viggleSwapDemo2Node"),
+      "multitrack-editor": t("workflow.multitrackEditorNode")
     };
     const node = kind === "task"
       ? emptyNode(position, nodes, t)
       : createWorkflowNode(kind, position, titles[kind] || kind);
+    if (kind === "model-call") {
+      node.data.modelProvider = modelCallDefaultProvider;
+      node.data.modelName = modelCallDefaultModel;
+      node.data.modelApiBaseUrl = modelCallDefaultBaseUrl;
+    }
     if (kind === "replication-comparison") {
       node.data.replicationMode = selectedNode?.data.replicationMode || "video";
       node.data.skills = node.data.replicationMode === "photo" ? ["nano-prompt-studio"] : ["video-prompt-expert", "seedance-reverse-workflow"];
@@ -1847,7 +2555,7 @@ function App(): ReactElement {
     const nextNodes: ScatterNode[] = [...nodes.map((item) => ({ ...item, selected: false })), { ...node, selected: true }];
     commitCanvasChange({ nodes: nextNodes });
     setSelectedNodeId(node.id);
-  }, [commitCanvasChange, edges, getVisibleCanvasCenterPosition, isCanvasView, nodes, project, selectedNode, setSelectedNodeId, t]);
+  }, [commitCanvasChange, edges, getVisibleCanvasCenterPosition, isCanvasView, modelCallDefaultBaseUrl, modelCallDefaultModel, modelCallDefaultProvider, nodes, project, selectedNode, setSelectedNodeId, t]);
 
   const addReplicationAnalysis = useCallback((mode: ReplicationMode) => {
     if (!project || !isCanvasView) return;
@@ -1868,6 +2576,24 @@ function App(): ReactElement {
     commitCanvasChange({ nodes: [...nodes.map((item) => ({ ...item, selected: false })), { ...node, selected: true }] });
     setSelectedNodeId(node.id);
   }, [commitCanvasChange, getVisibleCanvasCenterPosition, isCanvasView, nodes, project, selectedNode, setSelectedNodeId, t]);
+
+  const quickCreateNode = useCallback((kind: QuickCreateKind): void => {
+    if (project && isCanvasView) {
+      addNode(kind);
+      return;
+    }
+
+    setPendingQuickNodeKind(kind);
+    setActiveView("canvas");
+    if (!project) createProject();
+  }, [addNode, createProject, isCanvasView, project]);
+
+  useEffect(() => {
+    if (!pendingQuickNodeKind || !project || !isCanvasView) return;
+    const kind = pendingQuickNodeKind;
+    setPendingQuickNodeKind(null);
+    addNode(kind);
+  }, [addNode, isCanvasView, pendingQuickNodeKind, project]);
 
   const addReplicationScope = useCallback((scopeKind: ReplicationScopeKind) => {
     if (!project || !isCanvasView) return;
@@ -2045,7 +2771,7 @@ function App(): ReactElement {
   }, [commitCanvasChange]);
 
   const createConnectedNode = useCallback(
-    (nodeId: string, side: ConnectedNodeSide) => {
+    (nodeId: string, side: ConnectedNodeSide, targetHandleId?: string) => {
       if (!project || !isCanvasView) return;
       const sourceNode = nodes.find((node) => node.id === nodeId);
       if (!sourceNode) return;
@@ -2068,16 +2794,56 @@ function App(): ReactElement {
               },
               nodes
             );
-      const newNode = {
-        ...emptyNode(position, nodes, t),
-        selected: true
-      };
+      let newNode: ScatterNode;
+      if (sourceNode.data.nodeKind === "viggle-image-generation" && side === "left" && targetHandleId) {
+        if (targetHandleId === "prompt") {
+          newNode = emptyNode(position, nodes, t);
+          newNode.data.title = t("workflow.viggleImagePromptNode");
+          newNode.selected = true;
+        } else if (targetHandleId === "reference-image") {
+          newNode = { ...createWorkflowNode("image-reference", position, t("workflow.viggleImageReferenceNode")), selected: true };
+        } else {
+          return;
+        }
+      } else if (sourceNode.data.nodeKind === "viggle-swap-demo" && side === "left" && targetHandleId) {
+        const labels: Record<string, string> = {
+          "tri-view-prompt": t("workflow.viggleSwapDemoInput.three-view-prompt"),
+          "person-photo": t("workflow.viggleSwapDemoInput.person-photo"),
+          "keyframe-prompt": t("workflow.viggleSwapDemoInput.keyframe-prompt"),
+          "source-video": t("workflow.viggleSwapDemoInput.source-video")
+        };
+        const inputKind: WorkflowNodeKind = targetHandleId === "person-photo" ? "image-reference"
+          : targetHandleId === "source-video" ? "video-reference" : "task";
+        if (inputKind === "task") {
+          newNode = emptyNode(position, nodes, t);
+          newNode.data.title = labels[targetHandleId] || t("task.defaultTitle", { count: 1 });
+          newNode.selected = true;
+        } else {
+          newNode = { ...createWorkflowNode(inputKind, position, labels[targetHandleId] || t("workflow.mediaNode")), selected: true };
+        }
+      } else if (sourceNode.data.nodeKind === "viggle-swap-demo2" && side === "left" && targetHandleId) {
+        const inputKind: WorkflowNodeKind = targetHandleId === "replaced-frame" ? "image-reference" : "video-reference";
+        const label = targetHandleId === "replaced-frame" ? t("workflow.viggleSwapDemo2Input.frame") : t("workflow.viggleSwapDemo2Input.video");
+        newNode = { ...createWorkflowNode(inputKind, position, label), selected: true };
+      } else if (sourceNode.data.nodeKind === "viggle-swap-demo2" && side === "right") {
+        newNode = { ...createWorkflowNode("video-reference", position, t("workflow.viggleSwapDemo2Output")), selected: true };
+      } else if (sourceNode.data.nodeKind === "audio-extract" && side === "right") {
+        newNode = { ...createWorkflowNode("audio-reference", position, t("workflow.audioNode")), selected: true };
+      } else if (sourceNode.data.nodeKind === "model-call" && side === "right") {
+        newNode = { ...createWorkflowNode("text-output", position, t("workflow.modelCallOutputNode")), selected: true };
+      } else if (sourceNode.data.nodeKind === "audio-extract" && side === "left") {
+        newNode = { ...createWorkflowNode("video-reference", position, t("workflow.videoNode")), selected: true };
+      } else if (sourceNode.data.nodeKind === "video-first-frame-replace" && side === "left") {
+        newNode = { ...createWorkflowNode("media-reference", position, t("workflow.mediaNode")), selected: true };
+      } else {
+        newNode = { ...emptyNode(position, nodes, t), selected: true };
+      }
       const connection =
         side === "right"
           ? { source: sourceNode.id, target: newNode.id }
-          : { source: newNode.id, target: sourceNode.id };
+          : { source: newNode.id, target: sourceNode.id, ...(targetHandleId ? { targetHandle: targetHandleId } : {}) };
 
-      if (!isConnectionAllowed(connection, edges, nodes)) return;
+      if (!isConnectionAllowed(connection, edges, [...nodes, newNode])) return;
 
       commitCanvasChange({
         nodes: [...nodes.map((node) => ({ ...node, selected: false })), newNode],
@@ -2087,6 +2853,54 @@ function App(): ReactElement {
     },
     [clearConnectionHoverTarget, commitCanvasChange, edges, isCanvasView, nodes, project, setSelectedNodeId, t]
   );
+
+  const createVideoInputForFrameExtraction = useCallback(
+    (nodeId: string) => {
+      if (!project || !isCanvasView) return;
+      const target = nodes.find((node) => node.id === nodeId && (node.data.nodeKind === "video-frame-extract" || node.data.nodeKind === "audio-extract" || node.data.nodeKind === "video-processing"));
+      if (!target) return;
+      const input = createWorkflowNode("video-reference", { x: 0, y: 0 }, t("workflow.videoNode"));
+      input.position = findOpenPositionToLeft({
+        x: target.position.x - nodeBounds(input).width - TASK_NODE_HORIZONTAL_GAP,
+        y: target.position.y
+      }, nodes);
+      input.selected = true;
+      const baseEdges = edges.filter((edge) => !(edge.target === nodeId && !edge.targetHandle));
+      const connection = { source: input.id, target: nodeId };
+      if (!isConnectionAllowed(connection, baseEdges, [...nodes, input])) return;
+      clearConnectionHoverTarget();
+      commitCanvasChange({
+        nodes: [...nodes.map((node) => ({ ...node, selected: false })), input],
+        edges: [...baseEdges, { id: nanoid(), ...connection }]
+      });
+      setSelectedNodeId(input.id);
+    },
+    [clearConnectionHoverTarget, commitCanvasChange, edges, isCanvasView, nodes, project, setSelectedNodeId, t]
+  );
+  const createVideoInputForVideoProcessing = createVideoInputForFrameExtraction;
+
+  const createMediaInputForFirstFrameReplace = useCallback((nodeId: string, mediaKind: "image" | "video") => {
+    if (!project || !isCanvasView) return;
+    const target = nodes.find((node) => node.id === nodeId && node.data.nodeKind === "video-first-frame-replace");
+    if (!target) return;
+    const inputKind: WorkflowNodeKind = mediaKind === "image" ? "image-reference" : "video-reference";
+    const input = createWorkflowNode(inputKind, { x: 0, y: 0 }, t(mediaKind === "image" ? "workflow.imageNode" : "workflow.videoNode"));
+    input.position = findOpenPositionToLeft({
+      x: target.position.x - nodeBounds(input).width - TASK_NODE_HORIZONTAL_GAP,
+      y: target.position.y + (mediaKind === "image" ? -100 : 100)
+    }, nodes);
+    input.selected = true;
+    const targetHandle = mediaKind === "image" ? "image-input" : "video-input";
+    const baseEdges = edges.filter((edge) => !(edge.target === nodeId && edge.targetHandle === targetHandle));
+    const connection = { source: input.id, target: nodeId, targetHandle };
+    if (!isConnectionAllowed(connection, baseEdges, [...nodes, input])) return;
+    clearConnectionHoverTarget();
+    commitCanvasChange({
+      nodes: [...nodes.map((node) => ({ ...node, selected: false })), input],
+      edges: [...baseEdges, { id: nanoid(), ...connection }]
+    });
+    setSelectedNodeId(input.id);
+  }, [clearConnectionHoverTarget, commitCanvasChange, edges, isCanvasView, nodes, project, setSelectedNodeId, t]);
 
   const chooseFilesForNode = useCallback(
     async (nodeId: string) => {
@@ -2104,16 +2918,53 @@ function App(): ReactElement {
     [appendAttachments, project, setStatus, t]
   );
 
+  const addMediaToTimelineNode = useCallback(async (nodeId: string): Promise<Attachment[]> => {
+    if (!project) return [];
+    try {
+      const selected = await window.scatter.chooseAttachments(project.path);
+      const media = selected.filter((attachment) => attachment.kind === "video" || attachment.kind === "audio");
+      if (media.length !== selected.length) setStatus(t("workflow.timelineVideoAudioOnly"));
+      if (!media.length) return [];
+      const current = useScatterStore.getState().nodes.find((node) => node.id === nodeId);
+      if (!current) return [];
+      const existing = new Set(current.data.attachments.map((attachment) => attachment.id));
+      const additions = media.filter((attachment) => !existing.has(attachment.id));
+      updateNodeData(nodeId, { attachments: [...current.data.attachments, ...additions] });
+      return additions;
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : t("status.addAttachmentFailed"));
+      return [];
+    }
+  }, [project, setStatus, t, updateNodeData]);
+
+  const handleTimelineExportComplete = useCallback((nodeId: string, attachment: Attachment): void => {
+    const current = useScatterStore.getState();
+    const editorNode = current.nodes.find((node) => node.id === nodeId);
+    if (!editorNode) return;
+    const outputNode = createWorkflowNode("video-reference", findOpenPositionToRight({
+      x: editorNode.position.x + nodeBounds(editorNode).width + TASK_NODE_HORIZONTAL_GAP,
+      y: editorNode.position.y
+    }, current.nodes), attachment.originalName || t("workflow.timelineOutputTitle"));
+    outputNode.data.attachments = [attachment];
+    outputNode.data.mediaRole = "reference";
+    const nextNodes = [...current.nodes.map((node) => node.id === nodeId
+      ? { ...node, data: { ...node.data, timelineStatus: "completed" as const, timelineProgress: 100, timelineError: undefined, timelineOutputNodeId: outputNode.id } }
+      : node), outputNode];
+    const nextEdges = [...current.edges, { id: nanoid(), source: nodeId, target: outputNode.id }];
+    current.commitCanvasChange({ nodes: nextNodes, edges: nextEdges });
+    setStatus(t("workflow.timelineExportComplete"));
+  }, [setStatus, t]);
+
+  const closeTimelineEditor = useCallback((): void => {
+    setTimelineEditorNodeId(null);
+    commitHistoryTransaction();
+  }, [commitHistoryTransaction]);
+
   const addFilesToNode = useCallback(
     async (nodeId: string, files: FileList | File[], source: "upload" | "drop" | "paste", accept: MediaAccept = "any") => {
       if (!project) return;
-      const acceptedFiles = Array.from(files).filter((file) => {
-        if (accept === "any") return true;
-        if (file.type.startsWith(`${accept}/`)) return true;
-        return accept === "video"
-          ? /\.(mp4|mov|m4v|webm|avi|mkv)$/i.test(file.name)
-          : /\.(png|jpe?g|webp|gif|avif|svg)$/i.test(file.name);
-      });
+      const target = useScatterStore.getState().nodes.find((node) => node.id === nodeId);
+      const acceptedFiles = accept === "any" && !isMediaNode(target) ? Array.from(files) : filterMediaFiles(files, accept);
       const inputs = await filesToInputs(acceptedFiles, source);
       if (!inputs.length) return;
       const saved = await window.scatter.saveAttachments(project.path, inputs);
@@ -2126,13 +2977,7 @@ function App(): ReactElement {
   const replaceFilesForNode = useCallback(
     async (nodeId: string, files: FileList | File[], source: "upload" | "drop" | "paste", accept: MediaAccept = "any") => {
       if (!project) return;
-      const acceptedFiles = Array.from(files).filter((file) => {
-        if (accept === "any") return true;
-        if (file.type.startsWith(`${accept}/`)) return true;
-        return accept === "video"
-          ? /\.(mp4|mov|m4v|webm|avi|mkv)$/i.test(file.name)
-          : /\.(png|jpe?g|webp|gif|avif|svg)$/i.test(file.name);
-      });
+      const acceptedFiles = filterMediaFiles(files, accept);
       const inputs = await filesToInputs(acceptedFiles, source);
       if (!inputs.length) return;
       const saved = await window.scatter.saveAttachments(project.path, inputs);
@@ -2142,7 +2987,14 @@ function App(): ReactElement {
               ...node,
               data: {
                 ...node.data,
-                attachments: [...node.data.attachments.filter((attachment) => accept === "any" || attachment.kind !== accept), ...saved]
+                attachments: accept === "any" || accept === "visual" ? saved : [...node.data.attachments.filter((attachment) => attachment.kind !== accept), ...saved],
+                generationSnapshot: undefined,
+                pixverseGenerationNodeId: undefined,
+                viggleGenerationNodeId: undefined,
+                videoAudioEnabled: true,
+                videoAudioOriginalAttachments: undefined,
+                videoAudioMutedAttachmentIds: undefined,
+                ...(node.data.nodeKind === "media-reference" && (saved[0]?.kind === "image" || saved[0]?.kind === "video") ? { mediaKind: saved[0].kind } : {})
               }
             }
           : node)
@@ -2151,6 +3003,117 @@ function App(): ReactElement {
     },
     [commitCanvasChange, nodes, project, setStatus, t]
   );
+
+  const openMediaPickerForNode = useCallback((nodeId: string): void => {
+    const target = useScatterStore.getState().nodes.find((node) => node.id === nodeId);
+    if (target?.data.nodeKind === "media-reference" || target?.data.nodeKind === "image-reference" || target?.data.nodeKind === "video-reference" || target?.data.nodeKind === "audio-reference") {
+      setMediaPickerTargetNodeId(nodeId);
+    }
+  }, []);
+
+  const addViggleMediaNodes = useCallback((nodeId: string, attachments: Attachment[]): void => {
+    const current = useScatterStore.getState();
+    const target = current.nodes.find((node) => node.id === nodeId && node.data.nodeKind === "viggle-remake");
+    if (!target) return;
+
+    let nextNodes = [...current.nodes];
+    let nextEdges = [...current.edges];
+    let imageCount = nextEdges
+      .filter((edge) => edge.target === nodeId && !edge.targetHandle)
+      .map((edge) => nextNodes.find((node) => node.id === edge.source))
+      .filter((node): node is ScatterNode => node?.data.nodeKind === "image-reference")
+      .reduce((count, node) => count + node.data.attachments.filter((attachment) => attachment.kind === "image").length, 0);
+    let hasDrivingVideo = nextEdges
+      .filter((edge) => edge.target === nodeId && !edge.targetHandle)
+      .some((edge) => nextNodes.find((node) => node.id === edge.source)?.data.attachments.some((attachment) => attachment.kind === "video"));
+    let addedCount = 0;
+    let skippedCount = 0;
+    let hitInputLimit = false;
+
+    for (const attachment of attachments) {
+      if (attachment.kind !== "image" && attachment.kind !== "video") {
+        skippedCount += 1;
+        continue;
+      }
+      if ((attachment.kind === "image" && imageCount >= 10) || (attachment.kind === "video" && hasDrivingVideo)) {
+        skippedCount += 1;
+        hitInputLimit = true;
+        continue;
+      }
+
+      const kind = attachment.kind === "image" ? "image-reference" : "video-reference";
+      const position = findOpenPositionToLeft({
+        x: target.position.x - TASK_NODE_WIDTH - TASK_NODE_HORIZONTAL_GAP,
+        y: target.position.y + addedCount * (TASK_NODE_HEIGHT + TASK_NODE_VERTICAL_GAP)
+      }, nextNodes);
+      const mediaNode = createWorkflowNode(kind, position, attachment.originalName);
+      mediaNode.data.attachments = [attachment];
+      mediaNode.data.mediaRole = "reference";
+      const candidateNodes = [...nextNodes, mediaNode];
+      const connection = { source: mediaNode.id, target: nodeId };
+      if (!isConnectionAllowed(connection, nextEdges, candidateNodes)) {
+        skippedCount += 1;
+        continue;
+      }
+
+      nextNodes = candidateNodes;
+      nextEdges = [...nextEdges, { id: nanoid(), ...connection }];
+      addedCount += 1;
+      if (attachment.kind === "image") imageCount += 1;
+      else hasDrivingVideo = true;
+    }
+
+    if (addedCount) {
+      commitCanvasChange({ nodes: normalizeReferenceNodes(nextNodes, nextEdges), edges: nextEdges });
+      setStatus(hitInputLimit ? t("workflow.viggleMaterialLimit") : t("status.attachmentsAdded", { count: addedCount }));
+    } else {
+      setStatus(hitInputLimit ? t("workflow.viggleMaterialLimit") : t("picker.noMedia"));
+    }
+  }, [commitCanvasChange, normalizeReferenceNodes, setStatus, t]);
+
+  const chooseViggleMaterialsForNode = useCallback(async (nodeId: string): Promise<void> => {
+    if (!project || !isCanvasView) return;
+    try {
+      const attachments = await window.scatter.chooseAttachments(project.path);
+      if (attachments.length) addViggleMediaNodes(nodeId, attachments);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : t("status.addAttachmentFailed"));
+    }
+  }, [addViggleMediaNodes, isCanvasView, project, setStatus, t]);
+
+  const addViggleMaterialsForNode = useCallback(async (nodeId: string, files: FileList | File[], source: "upload" | "drop" | "paste"): Promise<void> => {
+    if (!project || !isCanvasView) return;
+    const mediaFiles = Array.from(files).filter((file) => isClipboardImageFile(file) || isDroppedVideoFile(file) || isDroppedAudioFile(file));
+    if (!mediaFiles.length) {
+      setStatus(t("picker.noMedia"));
+      return;
+    }
+    try {
+      const inputs = await filesToInputs(mediaFiles, source);
+      const attachments = await window.scatter.saveAttachments(project.path, inputs);
+      addViggleMediaNodes(nodeId, attachments);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : t("status.addAttachmentFailed"));
+    }
+  }, [addViggleMediaNodes, isCanvasView, project, setStatus, t]);
+
+  const replaceNodeMediaFromAsset = useCallback((targetNodeId: string, sourceNodeId: string, attachmentId: string): void => {
+    const current = useScatterStore.getState();
+    const target = current.nodes.find((node) => node.id === targetNodeId);
+    const source = current.nodes.find((node) => node.id === sourceNodeId);
+    const targetKind = target?.data.nodeKind === "media-reference" ? "visual" : target?.data.nodeKind === "image-reference" ? "image" : target?.data.nodeKind === "video-reference" ? "video" : target?.data.nodeKind === "audio-reference" ? "audio" : null;
+    const attachment = source?.data.attachments.find((item) => item.id === attachmentId);
+    if (!target || !targetKind || !attachment || (targetKind === "visual" ? attachment.kind !== "image" && attachment.kind !== "video" : attachment.kind !== targetKind)) {
+      setStatus(t("picker.notCompatible"));
+      return;
+    }
+    commitCanvasChange({
+      nodes: current.nodes.map((node) => node.id === targetNodeId
+        ? { ...node, data: { ...node.data, attachments: [ { ...attachment } ], generationSnapshot: undefined, pixverseGenerationNodeId: undefined, viggleGenerationNodeId: undefined, ...(node.data.nodeKind === "media-reference" && (attachment.kind === "image" || attachment.kind === "video") ? { mediaKind: attachment.kind } : {}) } }
+        : node)
+    });
+    setStatus(t("status.attachmentsAdded", { count: 1 }));
+  }, [commitCanvasChange, setStatus, t]);
 
   const ensureTargetNode = useCallback((): ScatterNode | null => {
     if (!project) return null;
@@ -2171,7 +3134,16 @@ function App(): ReactElement {
       if (!project) return false;
       const node = nodes.find((item) => item.id === nodeId);
       if (!node) return false;
-      const result = buildMarkdown(nodes, edges, nodeId, mode, project.name, project.path, language, promptOutputPath);
+      const live = useScatterStore.getState();
+      if (hasUnfilledConnectedMediaInput(nodeId, live.nodes, live.edges)) {
+        setStatus(t("workflow.mediaInputPending"));
+        return false;
+      }
+      if (!node.data.nodeKind || node.data.nodeKind === "task") {
+        setStatus(t("workflow.modelCallConnectHint"));
+        return false;
+      }
+      const result = buildMarkdown(nodes, edges, nodeId, mode, project.canvasName || project.name, project.path, language, promptOutputPath);
       if (result.nodes.every((item) => item.data.body.trim().length === 0 && item.data.attachments.length === 0 && item.data.nodeKind === "task")) {
         setStatus(t("status.cannotSendEmpty"));
         return false;
@@ -2223,6 +3195,150 @@ function App(): ReactElement {
     },
     [assistantProvider, edges, ensureAccessibilityPermission, isWindows, language, markNodeRun, nodes, project, refreshAchievements, setRunningNodeId, setStatus, t]
   );
+
+  const runModelCallNode = useCallback(async (nodeId: string): Promise<void> => {
+    const current = useScatterStore.getState();
+    if (current.document?.executionMode === "preview-only") {
+      setStatus(t("status.previewOnly"));
+      return;
+    }
+    const activeProject = current.project;
+    const node = current.nodes.find((item) => item.id === nodeId && item.data.nodeKind === "model-call");
+    if (!activeProject || !node || modelCallRunInFlightRef.current.has(nodeId)) return;
+    if (hasUnfilledConnectedMediaInput(nodeId, current.nodes, current.edges)) {
+      setStatus(t("workflow.mediaInputPending"));
+      return;
+    }
+    const incoming = current.edges
+      .filter((edge) => edge.target === nodeId && !edge.targetHandle)
+      .map((edge) => current.nodes.find((item) => item.id === edge.source))
+      .filter((item): item is ScatterNode => Boolean(item));
+    const textSections: string[] = [];
+    const images: NonNullable<ModelCallRequest["images"]> = [];
+    for (const source of incoming) {
+      if (mediaKindOf(source) === "image") {
+        for (const attachment of source.data.attachments.filter((item) => item.kind === "image")) {
+          images.push({ nodeId: source.id, attachmentId: attachment.id });
+        }
+        continue;
+      }
+      const content = source.data.nodeKind === "model-call"
+        ? source.data.modelOutputText?.trim() || ""
+        : source.data.nodeKind === "generic-prompt"
+          ? source.data.genericPromptText?.trim() || source.data.body?.trim() || ""
+          : source.data.nodeKind === "replication-analysis" || source.data.nodeKind === "replication-comparison"
+            ? source.data.replicationOutputText?.trim() || source.data.body?.trim() || ""
+            : source.data.nodeKind === "replication-section"
+              ? source.data.replicationCategoryFields?.map((field) => `【${field.title}】\n${field.body}`).join("\n\n") || source.data.body?.trim() || ""
+              : source.data.body?.trim() || "";
+      if (content) textSections.push(`【${source.data.title}】\n${content}`);
+    }
+    const prompt = textSections.join("\n\n") || (images.length ? t("workflow.modelCallImageOnlyPrompt") : "");
+    if (!prompt) {
+      updateNodeData(nodeId, { modelStatus: "error", modelError: "invalid-request" });
+      setStatus(t("workflow.modelCallConnectHint"));
+      return;
+    }
+
+    modelCallRunInFlightRef.current.add(nodeId);
+    updateNodeData(nodeId, { modelStatus: "running", modelError: undefined, modelErrorDetail: undefined });
+    try {
+      const request: ModelCallRequest = {
+        projectPath: activeProject.path,
+        nodeId,
+        provider: node.data.modelProvider || "codex",
+        model: node.data.modelName || "",
+        effort: node.data.modelEffort || "xhigh",
+        planMode: Boolean(node.data.planMode),
+        baseUrl: node.data.modelApiBaseUrl,
+        prompt,
+        skills: node.data.skills || [],
+        images
+      };
+      const result = await window.scatter.runModelCall(request);
+      const latest = useScatterStore.getState();
+      if (latest.project?.path !== activeProject.path || !latest.nodes.some((item) => item.id === nodeId)) return;
+      if (!result.ok || !result.text) {
+        const error = result.error || "request-failed";
+        const message = error === "key-not-configured" ? t("workflow.modelCallKeyMissing")
+          : error === "encryption-unavailable" ? t("workflow.modelCallKeyStorageUnavailable")
+            : error === "auth-failed" ? t("workflow.modelCallAuthFailed")
+              : error === "rate-limited" ? t("workflow.modelCallRateLimited")
+                : error === "model-unavailable" ? t("workflow.modelCallModelUnavailable")
+                  : error === "timeout" ? t("workflow.modelCallTimeout")
+                    : error === "empty-response" ? t("workflow.modelCallEmptyResponse")
+                      : error === "bridge-unavailable" ? t("workflow.modelCallBridgeUnavailable")
+                        : t("workflow.modelCallFailed");
+        updateNodeData(nodeId, { modelStatus: "error", modelError: error, modelErrorDetail: result.detail });
+        setStatus(result.detail || message);
+        return;
+      }
+      const currentModelNode = latest.nodes.find((item) => item.id === nodeId && item.data.nodeKind === "model-call");
+      if (!currentModelNode) return;
+      const connectedOutputEdge = latest.edges.find((edge) => edge.source === nodeId
+        && latest.nodes.some((item) => item.id === edge.target
+          && (item.data.nodeKind === "text-output" || item.data.nodeKind === "task" || !item.data.nodeKind)));
+      const referencedOutputNode = latest.nodes.find((item) => item.id === currentModelNode.data.modelOutputNodeId
+        && (item.data.nodeKind === "text-output" || item.data.nodeKind === "task" || !item.data.nodeKind));
+      const referencedOutputIsAvailable = referencedOutputNode
+        && latest.edges.filter((edge) => edge.target === referencedOutputNode.id)
+          .every((edge) => edge.source === nodeId);
+      let outputNode = connectedOutputEdge
+        ? latest.nodes.find((item) => item.id === connectedOutputEdge.target)
+        : referencedOutputIsAvailable ? referencedOutputNode : undefined;
+      let nextNodes = latest.nodes.map((item) => {
+        if (item.id === nodeId) {
+          return {
+            ...item,
+            data: {
+              ...item.data,
+              modelStatus: "completed" as const,
+              modelOutputText: result.text,
+              modelError: undefined,
+              modelErrorDetail: undefined
+            }
+          };
+        }
+        return item;
+      });
+      let nextEdges = latest.edges;
+      if (!outputNode) {
+        const outputTitle = t("workflow.modelCallOutputNode");
+        outputNode = createWorkflowNode(
+          "text-output",
+          findOpenPositionToRight({
+            x: currentModelNode.position.x + nodeBounds(currentModelNode).width + TASK_NODE_HORIZONTAL_GAP,
+            y: currentModelNode.position.y
+          }, latest.nodes),
+          outputTitle
+        );
+        nextNodes = [...nextNodes, outputNode];
+        nextEdges = [...nextEdges, { id: nanoid(), source: nodeId, target: outputNode.id }];
+      } else if (!latest.edges.some((edge) => edge.source === nodeId && edge.target === outputNode?.id)) {
+        nextEdges = [...nextEdges, { id: nanoid(), source: nodeId, target: outputNode.id }];
+      }
+      nextNodes = nextNodes.map((item) => item.id === outputNode?.id
+        ? {
+            ...item,
+            data: {
+              ...item.data,
+              body: result.text || "",
+              ...(item.data.nodeKind === "text-output" ? { textOutputSourceNodeId: nodeId } : {})
+            }
+          }
+        : item);
+      nextNodes = nextNodes.map((item) => item.id === nodeId
+        ? { ...item, data: { ...item.data, modelOutputNodeId: outputNode?.id } }
+        : item);
+      latest.commitCanvasChange({ nodes: nextNodes, edges: nextEdges });
+      setStatus(t("workflow.modelCallOutputReady", { model: result.modelUsed || request.model }));
+    } catch {
+      updateNodeData(nodeId, { modelStatus: "error", modelError: "request-failed" });
+      setStatus(t("workflow.modelCallFailed"));
+    } finally {
+      modelCallRunInFlightRef.current.delete(nodeId);
+    }
+  }, [setStatus, t, updateNodeData]);
 
   const runPromptNode = useCallback(async (nodeId: string): Promise<void> => {
     if (useScatterStore.getState().document?.executionMode === "preview-only") {
@@ -2368,6 +3484,10 @@ function App(): ReactElement {
     const activeProject = snapshot.project;
     const node = snapshot.nodes.find((item) => item.id === nodeId);
     if (!activeProject || !node || (node.data.nodeKind !== "replication-analysis" && node.data.nodeKind !== "replication-comparison") || node.data.replicationStatus === "running") return;
+    if (hasUnfilledConnectedMediaInput(nodeId, snapshot.nodes, snapshot.edges)) {
+      setStatus(t("workflow.mediaInputPending"));
+      return;
+    }
     const runKey = `replication:${nodeId}`;
     if (promptOutputRunInFlightRef.current.has(runKey)) return;
     promptOutputRunInFlightRef.current.add(runKey);
@@ -2948,13 +4068,22 @@ function App(): ReactElement {
       if (!project) return;
       const node = nodes.find((item) => item.id === nodeId);
       if (!node) return;
-      const inputEdge = edges.find((edge) => edge.target === nodeId);
-      const source = inputEdge ? nodes.find((item) => item.id === inputEdge.source) : null;
-      const attachment = source?.data.attachments.find((item) => item.kind === "video");
-      if (!attachment) {
-        updateNodeData(nodeId, { depthStatus: "error", depthError: t("workflow.depthMissingVideo") });
+      const live = useScatterStore.getState();
+      if (hasUnfilledConnectedMediaInput(nodeId, live.nodes, live.edges)) {
+        setStatus(t("workflow.mediaInputPending"));
         return;
       }
+      const inputEdge = edges.find((edge) => edge.target === nodeId);
+      const source = inputEdge ? nodes.find((item) => item.id === inputEdge.source) : null;
+      const attachment = source?.data.attachments.find((item): item is Attachment & { kind: "image" | "video" } => item.kind === "image" || item.kind === "video");
+      if (!attachment) {
+        updateNodeData(nodeId, { depthStatus: "error", depthError: t("workflow.depthMissingMedia") });
+        return;
+      }
+      const canvasId = project.canvasId || useScatterStore.getState().document?.canvasId || "";
+      const runKey = `${project.path}\u0000${canvasId}\u0000${nodeId}`;
+      if (depthRunInFlightRef.current.has(runKey)) return;
+      depthRunInFlightRef.current.add(runKey);
       updateNodeData(nodeId, { depthStatus: "preparing", depthProgress: 0, depthError: undefined });
       const requestId = nanoid();
       let lastProgressAt = 0;
@@ -2973,13 +4102,14 @@ function App(): ReactElement {
           requestId,
           projectPath: project.path,
           inputPath: attachment.storedPath,
+          inputName: attachment.originalName,
+          inputKind: attachment.kind,
           model: node.data.depthModel || "small",
           modelPrecision: typeof navigator !== "undefined" && Boolean((navigator as Navigator & { gpu?: unknown }).gpu) ? "fp16" : "q8",
           processingMode: node.data.depthProcessingMode || "quality",
           resolution: node.data.depthResolution || "original",
           temporalSmoothing: node.data.temporalSmoothing ?? 60,
-          invert: Boolean(node.data.invertDepth),
-          preserveAudio: Boolean(node.data.preserveAudio)
+          invert: Boolean(node.data.invertDepth)
         });
         // A conversion can take long enough for the user to edit the graph.
         // Read the live canvas instead of the nodes/edges captured when Run began.
@@ -2989,65 +4119,557 @@ function App(): ReactElement {
         const latestEdges = latestCanvas.edges;
         const latestDepthNode = latestNodes.find((item) => item.id === nodeId);
         if (!latestDepthNode) return;
-        const connectedVideoOutputs = latestEdges
+        const outputKind: "image" | "video" = result.attachment.kind === "image" ? "image" : "video";
+        const outputNodeKind = outputKind === "image" ? "image-reference" : "video-reference";
+        const outputTitle = outputKind === "image" ? t("workflow.depthOutputImageNode") : t("workflow.depthOutputNode");
+        const connectedOutputs = latestEdges
           .filter((edge) => edge.source === nodeId)
           .map((edge) => latestNodes.find((item) => item.id === edge.target))
-          .filter((item): item is ScatterNode => Boolean(item && item.data.nodeKind === "video-reference"));
-        const storedConnectedOutput = connectedVideoOutputs.find((item) => item.id === latestDepthNode.data.depthOutputNodeId);
-        const storedOutput = latestNodes.find((item) => item.id === latestDepthNode.data.depthOutputNodeId && item.data.nodeKind === "video-reference");
-        const outputNode = connectedVideoOutputs.find((item) => item.id !== latestDepthNode.data.depthOutputNodeId) || storedConnectedOutput || connectedVideoOutputs[0] || storedOutput;
+          .filter((item): item is ScatterNode => canReceiveMediaOutput(item, outputKind));
+        const storedConnectedOutput = connectedOutputs.find((item) => item.id === latestDepthNode.data.depthOutputNodeId);
+        const storedOutput = latestNodes.find((item) => item.id === latestDepthNode.data.depthOutputNodeId && canReceiveMediaOutput(item, outputKind));
+        const outputNode = connectedOutputs.find((item) => item.data.attachments.length === 0)
+          || storedConnectedOutput
+          || connectedOutputs[0]
+          || storedOutput;
         if (outputNode) {
           const nextNodes = latestNodes.map((item) => item.id === nodeId
-              ? { ...item, data: { ...item.data, depthOutputNodeId: outputNode.id } }
+              ? { ...item, data: { ...item.data, depthOutputNodeId: outputNode.id, depthOutputKind: outputKind } }
               : item.id === outputNode.id
-                ? { ...item, data: { ...item.data, title: t("workflow.videoNode"), attachments: [result.attachment], mediaKind: "video" as const, token: undefined } }
+                ? { ...item, data: { ...item.data, title: item.data.nodeKind === "media-reference" ? item.data.title || outputTitle : outputTitle, attachments: [result.attachment], mediaKind: outputKind, mediaRole: "reference" as const, token: undefined } }
                 : item);
           const nextEdges = latestEdges.some((edge) => edge.source === nodeId && edge.target === outputNode.id)
             ? latestEdges
             : [...latestEdges, { id: nanoid(), source: nodeId, target: outputNode.id }];
           commitCanvasChange({ nodes: nextNodes, edges: nextEdges });
         } else {
-          const fallbackOutput = createWorkflowNode("video-reference", findOpenPositionToRight({ x: latestDepthNode.position.x + nodeBounds(latestDepthNode).width + TASK_NODE_HORIZONTAL_GAP, y: latestDepthNode.position.y }, latestNodes), t("workflow.videoNode"));
+          const fallbackOutput = createWorkflowNode(outputNodeKind, findOpenMediaOutputPositionToRight({ x: latestDepthNode.position.x + nodeBounds(latestDepthNode).width + TASK_NODE_HORIZONTAL_GAP, y: latestDepthNode.position.y }, latestNodes), outputTitle);
           fallbackOutput.data.attachments = [result.attachment];
+          fallbackOutput.data.mediaKind = outputKind;
           fallbackOutput.selected = false;
           commitCanvasChange({
-            nodes: [...latestNodes.map((item) => item.id === nodeId ? { ...item, data: { ...item.data, depthOutputNodeId: fallbackOutput.id } } : item), fallbackOutput],
+            nodes: [...latestNodes.map((item) => item.id === nodeId ? { ...item, data: { ...item.data, depthOutputNodeId: fallbackOutput.id, depthOutputKind: outputKind } } : item), fallbackOutput],
             edges: [...latestEdges, { id: nanoid(), source: nodeId, target: fallbackOutput.id }]
           });
         }
         updateNodeData(nodeId, { depthStatus: "completed", depthProgress: 100, depthError: undefined });
       } catch (error) {
-        updateNodeData(nodeId, { depthStatus: "error", depthError: error instanceof Error ? error.message : t("workflow.depthConversionError") });
+        updateNodeData(nodeId, {
+          depthStatus: "error",
+          depthProgress: undefined,
+          depthError: error instanceof Error ? error.message : t("workflow.depthConversionError")
+        });
       } finally {
         unsubscribeDepthProgress();
+        depthRunInFlightRef.current.delete(runKey);
       }
     },
     [commitCanvasChange, edges, nodes, project, t, updateNodeData]
   );
 
-  const runPixverseGeneration = useCallback(async (nodeId: string): Promise<void> => {
+  const runVideoFrameExtraction = useCallback(async (nodeId: string): Promise<void> => {
     if (useScatterStore.getState().document?.executionMode === "preview-only") {
       setStatus(t("status.previewOnly"));
       return;
     }
     if (!project) return;
     const canvasAtStart = useScatterStore.getState();
-    const node = canvasAtStart.nodes.find((item) => item.id === nodeId && item.data.nodeKind === "pixverse-generation");
-    if (!node || node.data.pixverseStatus === "running") return;
+    const node = canvasAtStart.nodes.find((item) => item.id === nodeId && item.data.nodeKind === "video-frame-extract");
+    if (!node || node.data.videoFrameExtractionStatus === "extracting") return;
+    if (hasUnfilledConnectedMediaInput(nodeId, canvasAtStart.nodes, canvasAtStart.edges)) {
+      setStatus(t("workflow.mediaInputPending"));
+      return;
+    }
+    const inputEdge = canvasAtStart.edges.find((edge) => edge.target === nodeId && !edge.targetHandle);
+    const source = inputEdge ? canvasAtStart.nodes.find((item) => item.id === inputEdge.source) : null;
+    const attachment = source?.data.attachments.find((item) => item.kind === "video");
+    if (!attachment) {
+      updateNodeData(nodeId, { videoFrameExtractionStatus: "error", videoFrameExtractionError: t("workflow.frameExtractMissingVideo") });
+      return;
+    }
+
+    updateNodeData(nodeId, { videoFrameExtractionStatus: "extracting", videoFrameExtractionError: undefined });
+    try {
+      const extractFirstFrame = window.scatter?.extractVideoFirstFrame;
+      if (typeof extractFirstFrame !== "function") {
+        throw new Error(t("workflow.frameExtractRestartRequired"));
+      }
+      const result = await extractFirstFrame({ projectPath: project.path, inputPath: attachment.storedPath, inputName: attachment.originalName });
+      const latestCanvas = useScatterStore.getState();
+      if (latestCanvas.project?.path !== project.path) return;
+      const latestNodes = latestCanvas.nodes;
+      const latestEdges = latestCanvas.edges;
+      const latestFrameNode = latestNodes.find((item) => item.id === nodeId);
+      if (!latestFrameNode) return;
+      const connectedImageOutputs = latestEdges
+        .filter((edge) => edge.source === nodeId && !edge.sourceHandle)
+        .map((edge) => latestNodes.find((item) => item.id === edge.target))
+        .filter((item): item is ScatterNode => canReceiveMediaOutput(item, "image"));
+      const storedOutput = latestNodes.find((item) => item.id === latestFrameNode.data.videoFrameExtractionOutputNodeId && canReceiveMediaOutput(item, "image"));
+      const outputNode = connectedImageOutputs.find((item) => item.data.attachments.length === 0)
+        || connectedImageOutputs.find((item) => item.id === latestFrameNode.data.videoFrameExtractionOutputNodeId)
+        || storedOutput
+        || connectedImageOutputs[0];
+
+      if (outputNode) {
+        const nextNodes = latestNodes.map((item) => item.id === nodeId
+          ? { ...item, data: { ...item.data, videoFrameExtractionOutputNodeId: outputNode.id } }
+          : item.id === outputNode.id
+            ? { ...item, data: { ...item.data, title: item.data.nodeKind === "media-reference" ? item.data.title || t("workflow.frameExtractOutputNode") : t("workflow.frameExtractOutputNode"), attachments: [result.attachment], mediaKind: "image" as const, mediaRole: "reference" as const, token: undefined } }
+            : item);
+        const nextEdges = latestEdges.some((edge) => edge.source === nodeId && edge.target === outputNode.id)
+          ? latestEdges
+          : [...latestEdges, { id: nanoid(), source: nodeId, target: outputNode.id }];
+        commitCanvasChange({ nodes: nextNodes, edges: nextEdges });
+      } else {
+        const output = createWorkflowNode(
+          "image-reference",
+          findOpenMediaOutputPositionToRight({ x: latestFrameNode.position.x + nodeBounds(latestFrameNode).width + TASK_NODE_HORIZONTAL_GAP, y: latestFrameNode.position.y }, latestNodes),
+          t("workflow.frameExtractOutputNode")
+        );
+        output.data.attachments = [result.attachment];
+        output.data.mediaKind = "image";
+        output.selected = false;
+        commitCanvasChange({
+          nodes: [...latestNodes.map((item) => item.id === nodeId ? { ...item, data: { ...item.data, videoFrameExtractionOutputNodeId: output.id } } : item), output],
+          edges: [...latestEdges, { id: nanoid(), source: nodeId, target: output.id }]
+        });
+      }
+      updateNodeData(nodeId, { videoFrameExtractionStatus: "completed", videoFrameExtractionError: undefined });
+      setStatus(t("workflow.frameExtractCompleted", { width: result.width, height: result.height }));
+    } catch (error) {
+      if (useScatterStore.getState().project?.path !== project.path) return;
+      const message = error instanceof Error ? error.message : t("workflow.frameExtractFailed");
+      updateNodeData(nodeId, { videoFrameExtractionStatus: "error", videoFrameExtractionError: message });
+      setStatus(message);
+    }
+  }, [commitCanvasChange, project, setStatus, t, updateNodeData]);
+
+  const runAudioExtraction = useCallback(async (nodeId: string): Promise<void> => {
+    const start = useScatterStore.getState();
+    if (start.document?.executionMode === "preview-only") {
+      setStatus(t("status.previewOnly"));
+      return;
+    }
+    const projectAtStart = start.project;
+    if (!projectAtStart) return;
+    const node = start.nodes.find((item) => item.id === nodeId && item.data.nodeKind === "audio-extract");
+    if (!node || node.data.audioExtractionStatus === "extracting") return;
+    if (hasUnfilledConnectedMediaInput(nodeId, start.nodes, start.edges)) {
+      setStatus(t("workflow.mediaInputPending"));
+      return;
+    }
+    const inputEdge = start.edges.find((edge) => edge.target === nodeId && !edge.targetHandle);
+    const inputNode = inputEdge ? start.nodes.find((item) => item.id === inputEdge.source) : null;
+    const video = inputNode?.data.attachments.find((item) => item.kind === "video");
+    if (!video) {
+      updateNodeData(nodeId, { audioExtractionStatus: "error", audioExtractionError: t("workflow.audioExtractMissingVideo") });
+      return;
+    }
+
+    updateNodeData(nodeId, { audioExtractionStatus: "extracting", audioExtractionError: undefined });
+    try {
+      const extractAudio = window.scatter?.extractVideoAudio;
+      if (typeof extractAudio !== "function") throw new Error(t("workflow.audioExtractRestartRequired"));
+      const result = await extractAudio({
+        projectPath: projectAtStart.path,
+        inputPath: video.remoteUrl || video.storedPath || video.relativePath,
+        inputName: video.originalName
+      });
+      const latest = useScatterStore.getState();
+      if (latest.project?.path !== projectAtStart.path) return;
+      const latestNode = latest.nodes.find((item) => item.id === nodeId);
+      if (!latestNode) return;
+      const outgoing = latest.edges
+        .filter((edge) => edge.source === nodeId && !edge.sourceHandle)
+        .map((edge) => latest.nodes.find((item) => item.id === edge.target))
+        .filter((item): item is ScatterNode => canReceiveAudioOutput(item));
+      const storedOutput = latest.nodes.find((item) => item.id === latestNode.data.audioExtractionOutputNodeId && canReceiveAudioOutput(item));
+      const output = outgoing.find((item) => item.data.attachments.length === 0)
+        || outgoing.find((item) => item.id === latestNode.data.audioExtractionOutputNodeId)
+        || storedOutput;
+
+      if (output) {
+        const updatedNodes = latest.nodes.map((item) => item.id === nodeId
+          ? { ...item, data: { ...item.data, audioExtractionOutputNodeId: output.id } }
+          : item.id === output.id
+            ? { ...item, data: { ...item.data, title: item.data.title || t("workflow.audioExtractOutputNode"), attachments: [result.attachment], mediaKind: "audio" as const, mediaRole: "reference" as const, token: undefined } }
+            : item);
+        const updatedEdges = latest.edges.some((edge) => edge.source === nodeId && edge.target === output.id)
+          ? latest.edges
+          : [...latest.edges, { id: nanoid(), source: nodeId, target: output.id }];
+        commitCanvasChange({ nodes: updatedNodes, edges: updatedEdges });
+      } else if (latest.edges.some((edge) => edge.source === nodeId && !edge.sourceHandle)) {
+        throw new Error(t("workflow.audioExtractOutputMustBeEmpty"));
+      } else {
+        const generatedOutput = createWorkflowNode(
+          "audio-reference",
+          findOpenMediaOutputPositionToRight({ x: latestNode.position.x + nodeBounds(latestNode).width + TASK_NODE_HORIZONTAL_GAP, y: latestNode.position.y }, latest.nodes),
+          t("workflow.audioExtractOutputNode")
+        );
+        generatedOutput.data.attachments = [result.attachment];
+        generatedOutput.data.mediaKind = "audio";
+        generatedOutput.data.mediaRole = "reference";
+        generatedOutput.selected = false;
+        commitCanvasChange({
+          nodes: [...latest.nodes.map((item) => item.id === nodeId ? { ...item, data: { ...item.data, audioExtractionOutputNodeId: generatedOutput.id } } : item), generatedOutput],
+          edges: [...latest.edges, { id: nanoid(), source: nodeId, target: generatedOutput.id }]
+        });
+      }
+      updateNodeData(nodeId, { audioExtractionStatus: "completed", audioExtractionError: undefined });
+      setStatus(t("workflow.audioExtractCompleted"));
+    } catch (error) {
+      if (useScatterStore.getState().project?.path !== projectAtStart.path) return;
+      const message = error instanceof Error ? error.message : t("workflow.audioExtractFailed");
+      updateNodeData(nodeId, { audioExtractionStatus: "error", audioExtractionError: message });
+      setStatus(message);
+    }
+  }, [commitCanvasChange, project, setStatus, t, updateNodeData]);
+
+  const runVideoProcessing = useCallback(async (nodeId: string): Promise<void> => {
+    const start = useScatterStore.getState();
+    if (start.document?.executionMode === "preview-only") {
+      setStatus(t("status.previewOnly"));
+      return;
+    }
+    const projectAtStart = start.project;
+    if (!projectAtStart) return;
+    const node = start.nodes.find((item) => item.id === nodeId && item.data.nodeKind === "video-processing");
+    if (!node || node.data.videoProcessingStatus === "processing") return;
+    if (hasUnfilledConnectedMediaInput(nodeId, start.nodes, start.edges)) {
+      setStatus(t("workflow.mediaInputPending"));
+      return;
+    }
+    const inputEdge = start.edges.find((edge) => edge.target === nodeId && !edge.targetHandle);
+    const source = inputEdge ? start.nodes.find((item) => item.id === inputEdge.source) : null;
+    const attachment = source?.data.attachments.find((item) => item.kind === "video");
+    if (!attachment) {
+      updateNodeData(nodeId, { videoProcessingStatus: "error", videoProcessingError: t("workflow.videoProcessingMissingVideo") });
+      return;
+    }
+    const outputVideo = node.data.videoProcessingOutputVideo !== false;
+    const outputCover = node.data.videoProcessingOutputCover !== false;
+    if (!outputVideo && !outputCover) {
+      updateNodeData(nodeId, { videoProcessingStatus: "error", videoProcessingError: t("workflow.videoProcessingNoOutput") });
+      return;
+    }
+
+    updateNodeData(nodeId, { videoProcessingStatus: "processing", videoProcessingError: undefined });
+    try {
+      const runVideoProcessingApi = (window.scatter as { runVideoProcessing?: typeof window.scatter.runVideoProcessing } | undefined)?.runVideoProcessing;
+      if (typeof runVideoProcessingApi !== "function") {
+        throw new Error(t("workflow.videoProcessingRestartRequired"));
+      }
+      const result = await runVideoProcessingApi({
+        projectPath: projectAtStart.path,
+        inputPath: attachment.storedPath,
+        inputName: attachment.originalName,
+        outputVideo,
+        outputCover,
+        compressCover: node.data.videoProcessingCompressCover !== false,
+        width: node.data.videoProcessingWidth || 900,
+        height: node.data.videoProcessingHeight || 1600,
+        quality: node.data.videoProcessingQuality || "high"
+      });
+      const latest = useScatterStore.getState();
+      if (latest.project?.path !== projectAtStart.path) return;
+      let nextNodes = [...latest.nodes];
+      let nextEdges = [...latest.edges];
+      let processor = nextNodes.find((item) => item.id === nodeId);
+      if (!processor) return;
+
+      const upsertOutput = (
+        outputAttachment: typeof result.video,
+        outputKind: "video-reference" | "image-reference",
+        outputKey: "videoProcessingVideoOutputNodeId" | "videoProcessingCoverOutputNodeId",
+        title: string,
+        verticalOffset: number
+      ): void => {
+        if (!outputAttachment || !processor) return;
+        const connectedOutputs = nextEdges
+          .filter((edge) => edge.source === nodeId)
+          .map((edge) => nextNodes.find((item) => item.id === edge.target))
+          .filter((item): item is ScatterNode => canReceiveMediaOutput(item, outputKind === "image-reference" ? "image" : "video"));
+        const outputMediaKind = outputKind === "image-reference" ? "image" : "video";
+        const storedOutput = nextNodes.find((item) => item.id === processor?.data[outputKey]
+          && canReceiveMediaOutput(item, outputMediaKind));
+        const outputNode = connectedOutputs.find((item) => item.data.attachments.length === 0)
+          || storedOutput
+          || connectedOutputs[0];
+        if (outputNode) {
+          nextNodes = nextNodes.map((item) => item.id === outputNode.id
+            ? { ...item, data: { ...item.data, title: item.data.nodeKind === "media-reference" ? item.data.title || title : title, attachments: [outputAttachment], mediaKind: outputMediaKind, mediaRole: "reference" as const, token: undefined } }
+            : item);
+          if (!nextEdges.some((edge) => edge.source === nodeId && edge.target === outputNode.id)) {
+            nextEdges.push({ id: nanoid(), source: nodeId, target: outputNode.id });
+          }
+          processor = { ...processor, data: { ...processor.data, [outputKey]: outputNode.id } };
+          nextNodes = nextNodes.map((item) => item.id === nodeId ? processor! : item);
+          return;
+        }
+        const output = createWorkflowNode(outputKind, findOpenMediaOutputPositionToRight({
+          x: processor.position.x + nodeBounds(processor).width + TASK_NODE_HORIZONTAL_GAP + (verticalOffset > 0 ? TASK_NODE_WIDTH + TASK_NODE_HORIZONTAL_GAP : 0),
+          y: processor.position.y
+        }, nextNodes), title);
+        output.data.attachments = [outputAttachment];
+        output.data.mediaKind = outputKind === "image-reference" ? "image" : "video";
+        output.data.mediaRole = "reference";
+        output.selected = false;
+        nextNodes.push(output);
+        nextEdges.push({ id: nanoid(), source: nodeId, target: output.id });
+        processor = { ...processor, data: { ...processor.data, [outputKey]: output.id } };
+        nextNodes = nextNodes.map((item) => item.id === nodeId ? processor! : item);
+      };
+
+      upsertOutput(result.video, "video-reference", "videoProcessingVideoOutputNodeId", "压缩视频", 0);
+      upsertOutput(result.cover, "image-reference", "videoProcessingCoverOutputNodeId", "首帧封面", 420);
+      processor = { ...processor, data: { ...processor.data, videoProcessingStatus: "completed", videoProcessingError: undefined } };
+      nextNodes = nextNodes.map((item) => item.id === nodeId ? processor! : item);
+      commitCanvasChange({ nodes: nextNodes, edges: nextEdges });
+      setStatus(t("workflow.videoProcessingCompleted"));
+    } catch (error) {
+      if (useScatterStore.getState().project?.path !== projectAtStart.path) return;
+      const message = error instanceof Error ? error.message : t("workflow.videoProcessingFailed");
+      updateNodeData(nodeId, { videoProcessingStatus: "error", videoProcessingError: message });
+      setStatus(message);
+    }
+  }, [commitCanvasChange, setStatus, t, updateNodeData]);
+
+  const setVideoAudioEnabled = useCallback(async (nodeId: string, enabled: boolean): Promise<void> => {
+    const start = useScatterStore.getState();
+    const projectAtStart = start.project;
+    const documentAtStart = start.document;
+    const node = start.nodes.find((item) => item.id === nodeId);
+    if (!projectAtStart || !node) throw new Error(t("workflow.videoAudioToggleFailed"));
+    if ((node.data.videoAudioEnabled !== false) === enabled) return;
+
+    if (enabled) {
+      const originalVideos = node.data.videoAudioOriginalAttachments || [];
+      const mutedIds = node.data.videoAudioMutedAttachmentIds || [];
+      const canRestore = originalVideos.length > 0 && originalVideos.length === mutedIds.length;
+      const currentVideoIds = node.data.attachments.filter((attachment) => attachment.kind === "video").map((attachment) => attachment.id);
+      if (canRestore && (currentVideoIds.length !== mutedIds.length || currentVideoIds.some((id, index) => id !== mutedIds[index]))) {
+        throw new Error(t("workflow.videoAudioSourceChanged"));
+      }
+      let originalIndex = 0;
+      const attachments = canRestore
+        ? node.data.attachments.map((attachment) => {
+            if (attachment.kind !== "video") return attachment;
+            const expectedMutedId = mutedIds[originalIndex];
+            const original = originalVideos[originalIndex];
+            originalIndex += 1;
+            return attachment.id === expectedMutedId && original ? original : attachment;
+          })
+        : node.data.attachments;
+      updateNodeData(nodeId, {
+        attachments,
+        videoAudioEnabled: true,
+        videoAudioOriginalAttachments: undefined,
+        videoAudioMutedAttachmentIds: undefined
+      });
+      return;
+    }
+
+    const originalVideos = node.data.attachments.filter((attachment) => attachment.kind === "video");
+    if (!originalVideos.length) throw new Error(t("workflow.videoAudioToggleFailed"));
+    const stripAudio = (window.scatter as { stripVideoAudio?: typeof window.scatter.stripVideoAudio } | undefined)?.stripVideoAudio;
+    if (typeof stripAudio !== "function") throw new Error(t("workflow.videoAudioToggleFailed"));
+    const silentVideos = await Promise.all(originalVideos.map(async (attachment) => {
+      const result = await stripAudio({
+        projectPath: projectAtStart.path,
+        inputPath: attachment.remoteUrl || attachment.storedPath,
+        inputName: attachment.originalName
+      });
+      return result.attachment;
+    }));
+
+    const latest = useScatterStore.getState();
+    if (latest.project?.path !== projectAtStart.path || latest.document?.canvasId !== documentAtStart?.canvasId) {
+      throw new Error(t("workflow.videoAudioCanvasChanged"));
+    }
+    const current = latest.nodes.find((item) => item.id === nodeId);
+    const originalIds = originalVideos.map((attachment) => attachment.id);
+    const currentVideoIds = current?.data.attachments.filter((attachment) => attachment.kind === "video").map((attachment) => attachment.id) || [];
+    if (!current || originalIds.length !== currentVideoIds.length || originalIds.some((id, index) => id !== currentVideoIds[index])) {
+      throw new Error(t("workflow.videoAudioSourceChanged"));
+    }
+    let silentIndex = 0;
+    const attachments = current.data.attachments.map((attachment) => attachment.kind === "video" ? silentVideos[silentIndex++] : attachment);
+    updateNodeData(nodeId, {
+      attachments,
+      videoAudioEnabled: false,
+      videoAudioOriginalAttachments: originalVideos,
+      videoAudioMutedAttachmentIds: silentVideos.map((attachment) => attachment.id)
+    });
+  }, [t, updateNodeData]);
+
+  const runVideoFirstFrameReplace = useCallback(async (nodeId: string): Promise<void> => {
+    if (generationRunInFlightRef.current.has(nodeId)) return;
+    const start = useScatterStore.getState();
+    if (start.document?.executionMode === "preview-only") {
+      setStatus(t("status.previewOnly"));
+      return;
+    }
+    const projectAtStart = start.project;
+    if (!projectAtStart) return;
+    const node = start.nodes.find((item) => item.id === nodeId && item.data.nodeKind === "video-first-frame-replace");
+    if (!node || node.data.videoFirstFrameReplaceStatus === "replacing") return;
+    if (hasUnfilledConnectedMediaInput(nodeId, start.nodes, start.edges)) {
+      setStatus(t("workflow.mediaInputPending"));
+      return;
+    }
+    const connectedMediaNodes = [...new Set(start.edges.filter((edge) => edge.target === nodeId).map((edge) => edge.source))]
+      .map((sourceId) => start.nodes.find((item) => item.id === sourceId))
+      .filter((item): item is ScatterNode => Boolean(item && isMediaNode(item)));
+    const imageNodes = connectedMediaNodes.filter((item) => mediaKindOf(item) === "image");
+    const videoNodes = connectedMediaNodes.filter((item) => mediaKindOf(item) === "video");
+    if (imageNodes.length > 2 || videoNodes.length > 1 || connectedMediaNodes.length > 3) {
+      const error = t("workflow.firstFrameReplaceInputLimit");
+      updateNodeData(nodeId, { videoFirstFrameReplaceStatus: "error", videoFirstFrameReplaceError: error });
+      setStatus(error);
+      return;
+    }
+    const imageOrder = node.data.videoFirstFrameReplaceImageOrder || [];
+    const orderedImageNodes = [...imageNodes].sort((a, b) => {
+      const ai = imageOrder.indexOf(a.id);
+      const bi = imageOrder.indexOf(b.id);
+      return (ai < 0 ? Number.MAX_SAFE_INTEGER : ai) - (bi < 0 ? Number.MAX_SAFE_INTEGER : bi);
+    });
+    const imageNode = orderedImageNodes[0];
+    const endImageNode = orderedImageNodes[1];
+    const videoNode = videoNodes[0];
+    const image = imageNode?.data.attachments.find((item) => item.kind === "image");
+    const endImage = endImageNode?.data.attachments.find((item) => item.kind === "image");
+    const video = videoNode?.data.attachments.find((item) => item.kind === "video");
+    const replaceEndFrame = Boolean(node.data.videoFirstFrameReplaceEndFrame);
+    if (!image || !video || replaceEndFrame && !endImage) {
+      const error = !image ? t("workflow.firstFrameReplaceMissingImage")
+        : replaceEndFrame && !endImage ? t("workflow.firstFrameReplaceMissingEndImage")
+          : t("workflow.firstFrameReplaceMissingVideo");
+      updateNodeData(nodeId, { videoFirstFrameReplaceStatus: "error", videoFirstFrameReplaceError: error });
+      setStatus(error);
+      return;
+    }
+
+    generationRunInFlightRef.current.add(nodeId);
+    updateNodeData(nodeId, { videoFirstFrameReplaceStatus: "replacing", videoFirstFrameReplaceError: undefined });
+    setStatus(t("workflow.firstFrameReplaceRunning"));
+    try {
+      const replaceFirstFrame = window.scatter?.replaceVideoFirstFrame;
+      if (typeof replaceFirstFrame !== "function") throw new Error(t("workflow.firstFrameReplaceRestartRequired"));
+      const result = await replaceFirstFrame({
+        projectPath: projectAtStart.path,
+        imagePath: image.storedPath,
+        imageName: image.originalName,
+        ...(replaceEndFrame && endImage ? { endImagePath: endImage.storedPath, endImageName: endImage.originalName } : {}),
+        videoPath: video.storedPath,
+        videoName: video.originalName,
+        replaceAtSeconds: node.data.videoFirstFrameReplaceAtSeconds ?? 0,
+        replaceEndFrame
+      });
+      const latest = useScatterStore.getState();
+      if (latest.project?.path !== projectAtStart.path) return;
+      const latestNode = latest.nodes.find((item) => item.id === nodeId && item.data.nodeKind === "video-first-frame-replace");
+      if (!latestNode) return;
+      let nextNodes = [...latest.nodes];
+      let nextEdges = [...latest.edges];
+      const connectedOutputs = nextEdges
+        .filter((edge) => edge.source === nodeId && !edge.sourceHandle)
+        .map((edge) => nextNodes.find((item) => item.id === edge.target))
+        .filter((item): item is ScatterNode => canReceiveMediaOutput(item, "video"));
+      const storedOutput = nextNodes.find((item) => item.id === latestNode.data.videoFirstFrameReplaceOutputNodeId
+        && canReceiveMediaOutput(item, "video"));
+      const outputNode = connectedOutputs.find((item) => item.data.attachments.length === 0)
+        || storedOutput
+        || connectedOutputs[0];
+      if (outputNode) {
+        nextNodes = nextNodes.map((item) => item.id === outputNode.id
+          ? { ...item, data: { ...item.data, title: item.data.nodeKind === "media-reference" ? item.data.title || t("workflow.firstFrameReplaceOutputNode") : t("workflow.firstFrameReplaceOutputNode"), attachments: [result.video], mediaKind: "video" as const, mediaRole: "reference" as const, token: undefined } }
+          : item.id === nodeId
+            ? { ...item, data: { ...item.data, videoFirstFrameReplaceOutputNodeId: outputNode.id, videoFirstFrameReplaceStatus: "completed", videoFirstFrameReplaceError: undefined } }
+            : item);
+        if (!nextEdges.some((edge) => edge.source === nodeId && edge.target === outputNode.id && !edge.sourceHandle)) {
+          nextEdges.push({ id: nanoid(), source: nodeId, target: outputNode.id });
+        }
+      } else {
+        const output = createWorkflowNode("video-reference", findOpenMediaOutputPositionToRight({
+          x: latestNode.position.x + nodeBounds(latestNode).width + TASK_NODE_HORIZONTAL_GAP,
+          y: latestNode.position.y
+        }, nextNodes), t("workflow.firstFrameReplaceOutputNode"));
+        output.data.attachments = [result.video];
+        output.data.mediaKind = "video";
+        output.data.mediaRole = "reference";
+        output.selected = false;
+        nextNodes = nextNodes.map((item) => item.id === nodeId
+          ? { ...item, data: { ...item.data, videoFirstFrameReplaceOutputNodeId: output.id, videoFirstFrameReplaceStatus: "completed", videoFirstFrameReplaceError: undefined } }
+          : item);
+        nextNodes.push(output);
+        nextEdges.push({ id: nanoid(), source: nodeId, target: output.id });
+      }
+      commitCanvasChange({ nodes: nextNodes, edges: nextEdges });
+      setStatus(t("workflow.firstFrameReplaceCompleted"));
+    } catch (error) {
+      if (useScatterStore.getState().project?.path !== projectAtStart.path) return;
+      const message = error instanceof Error ? error.message : t("workflow.firstFrameReplaceFailed");
+      updateNodeData(nodeId, { videoFirstFrameReplaceStatus: "error", videoFirstFrameReplaceError: message });
+      setStatus(message);
+    } finally {
+      generationRunInFlightRef.current.delete(nodeId);
+    }
+  }, [commitCanvasChange, setStatus, t, updateNodeData]);
+
+  const runPixverseGeneration = useCallback(async (nodeId: string): Promise<void> => {
+    if (generationRunInFlightRef.current.has(nodeId)) return;
+    if (useScatterStore.getState().document?.executionMode === "preview-only") {
+      setStatus(t("status.previewOnly"));
+      return;
+    }
+    if (!project) return;
+    const canvasAtStart = useScatterStore.getState();
+    const node = canvasAtStart.nodes.find((item) => item.id === nodeId && isPixverseGenerationKind(item.data.nodeKind));
+    if (!node) return;
+    const fixedPixverseMode = node.data.nodeKind === "pixverse-image-generation" ? "image"
+      : node.data.nodeKind === "pixverse-video-generation" ? "video" : undefined;
+    const effectivePixverseMode = fixedPixverseMode || node.data.pixverseMode || "video";
+    const requestedMode: PixverseCreateMode = effectivePixverseMode === "image"
+      ? "image"
+      : node.data.pixverseVideoMethod === "reference" ? "reference" : "video";
+    const hasSavedRun = Boolean(node.data.pixverseActiveRunId
+      && node.data.pixverseRecoveryMode
+      && node.data.pixverseStatus !== "completed");
+    const mode: PixverseCreateMode = hasSavedRun ? node.data.pixverseRecoveryMode! : requestedMode;
+    const recoveryTaskIds = node.data.pixverseTaskIds?.length
+      && (node.data.pixverseRecoveryMode === mode || !node.data.pixverseActiveRunId)
+      ? node.data.pixverseTaskIds
+      : undefined;
+    const recovering = Boolean(recoveryTaskIds?.length || hasSavedRun);
+    if (node.data.pixverseStatus === "running" && !recovering) {
+      updateNodeData(nodeId, { pixverseStatus: "error", pixverseProgress: undefined, pixverseError: "generation-response-missing-id" });
+      setStatus(t("workflow.pixverseError.generation-response-missing-id"));
+      return;
+    }
+    const recoverySnapshot = recovering ? node.data.pixverseRecoverySnapshot : undefined;
+    if (!recovering && hasUnfilledConnectedMediaInput(nodeId, canvasAtStart.nodes, canvasAtStart.edges)) {
+      setStatus(t("workflow.mediaInputPending"));
+      return;
+    }
 
     const connectedSources = canvasAtStart.edges
       .filter((edge) => edge.target === nodeId && !edge.targetHandle)
       .map((edge) => canvasAtStart.nodes.find((item) => item.id === edge.source))
       .filter((item): item is ScatterNode => Boolean(item));
-    const generationMode: ReplicationMode = node.data.pixverseMode === "image" ? "photo" : "video";
-    const promptCandidates = connectedSources.filter((item) => item.data.nodeKind === "generic-prompt" && item.data.genericPromptText?.trim());
+    const generationMode: ReplicationMode = effectivePixverseMode === "image" ? "photo" : "video";
+    const promptCandidates = connectedSources.filter((item) => (item.data.nodeKind === "generic-prompt" && (item.data.genericPromptText?.trim() || item.data.body?.trim()))
+      || (item.data.nodeKind === "model-call" && item.data.modelOutputText?.trim())
+      || (item.data.nodeKind === "text-output" && item.data.body?.trim()));
+    const taskPromptCandidates = connectedSources.filter((item) => (item.data.nodeKind === "task" || !item.data.nodeKind) && item.data.body?.trim());
     const promptMode = (item: ScatterNode) => item.data.replicationMode || inferReplicationMode(item, canvasAtStart.nodes, canvasAtStart.edges);
     const mismatchedPrompt = promptCandidates.find((item) => {
       const mode = promptMode(item);
       return Boolean(mode && mode !== generationMode);
     });
-    if (node.data.replicationMode && node.data.replicationMode !== generationMode) {
-      updateNodeData(nodeId, { pixverseStatus: "error", pixverseError: "invalid-request" });
+    if (!recovering && node.data.replicationMode && node.data.replicationMode !== generationMode) {
+      updateNodeData(nodeId, { pixverseStatus: "error", pixverseProgress: undefined, pixverseRunStartedAt: undefined, pixverseError: "invalid-request" });
       setStatus(t("workflow.replicationPromptModeMismatch"));
       return;
     }
@@ -3055,28 +4677,27 @@ function App(): ReactElement {
     const matchingPromptSource = promptCandidates.find((item) => isReplicationPromptCompatible(
       promptMode(item), generationMode, item.data.replicationAnalysisNodeId, expectedAnalysisId));
     const scopedPromptIds = new Set(promptCandidates.map((item) => item.data.replicationAnalysisNodeId).filter((id): id is string => Boolean(id)));
-    const promptLoopMismatch = expectedAnalysisId ? !matchingPromptSource : scopedPromptIds.size > 1;
-    if (promptLoopMismatch || (!matchingPromptSource && mismatchedPrompt)) {
-      updateNodeData(nodeId, { pixverseStatus: "error", pixverseError: "invalid-request" });
+    const taskPromptSource = promptCandidates.length === 0 && taskPromptCandidates.length === 1 ? taskPromptCandidates[0] : undefined;
+    const promptLoopMismatch = expectedAnalysisId ? !matchingPromptSource && !taskPromptSource : scopedPromptIds.size > 1;
+    if (!recovering && (promptLoopMismatch || (!matchingPromptSource && mismatchedPrompt))) {
+      updateNodeData(nodeId, { pixverseStatus: "error", pixverseProgress: undefined, pixverseRunStartedAt: undefined, pixverseError: "invalid-request" });
       setStatus(t("workflow.replicationPromptModeMismatch"));
       return;
     }
-    const promptSource = matchingPromptSource
-      || connectedSources.find((item) => (item.data.nodeKind === "task" || !item.data.nodeKind) && item.data.body?.trim());
-    const prompt = promptSource?.data.genericPromptText?.trim()
+    const promptSource = matchingPromptSource || taskPromptSource;
+    const prompt = recoverySnapshot?.prompt || promptSource?.data.modelOutputText?.trim()
+      || promptSource?.data.genericPromptText?.trim()
       || promptSource?.data.body?.trim()
-      || node.data.body.trim()
       || "";
-    if (!prompt) {
-      updateNodeData(nodeId, { pixverseStatus: "error", pixverseError: "prompt-required" });
+    if (!prompt && !recovering) {
+      updateNodeData(nodeId, { pixverseStatus: "error", pixverseProgress: undefined, pixverseRunStartedAt: undefined, pixverseError: "prompt-required" });
+      setStatus(t("workflow.pixverseError.prompt-required"));
       return;
     }
 
-    const mode: PixverseCreateMode = node.data.pixverseMode === "image"
-      ? "image"
-      : node.data.pixverseVideoMethod === "reference" ? "reference" : "video";
-    const requiresDepthVideo = node.data.replicationMode === "video"
-      || promptSource?.data.replicationMode === "video";
+    const requiresDepthVideo = !recovering && ((node.data.replicationMode === "video"
+      || promptSource?.data.replicationMode === "video")
+      && node.data.pixverseVideoMethod !== "reference");
     const replicationAnalysisId = node.data.replicationAnalysisNodeId || promptSource?.data.replicationAnalysisNodeId;
     if (promptSource?.data.replicationAnalysisNodeId && !node.data.replicationAnalysisNodeId) {
       updateNodeData(nodeId, {
@@ -3084,7 +4705,7 @@ function App(): ReactElement {
         replicationAnalysisNodeId: promptSource.data.replicationAnalysisNodeId
       });
     }
-    if (requiresDepthVideo && replicationAnalysisId) {
+    if (!recovering && requiresDepthVideo && replicationAnalysisId) {
       const segmentNodes = canvasAtStart.nodes.filter((item) => item.data.nodeKind === "replication-scope"
         && item.data.replicationScopeKind === "segment"
         && item.data.replicationAnalysisNodeId === replicationAnalysisId
@@ -3103,7 +4724,7 @@ function App(): ReactElement {
         .find((item) => item?.data.nodeKind === "video-reference");
       const videoDurationMs = sourceVideo?.data.attachments.find((attachment) => attachment.kind === "video")?.durationMs;
       if (!analysisNode || !hasContinuousVideoSegmentCoverage(scopes, videoDurationMs)) {
-        updateNodeData(nodeId, { pixverseStatus: "error", pixverseError: "invalid-request" });
+        updateNodeData(nodeId, { pixverseStatus: "error", pixverseProgress: undefined, pixverseRunStartedAt: undefined, pixverseError: "invalid-request" });
         setStatus(t("workflow.replicationTimelineRunBlocked"));
         return;
       }
@@ -3112,72 +4733,190 @@ function App(): ReactElement {
       || (node.data.pixverseModelSource !== "custom"
         && (!node.data.pixverseModel || node.data.pixverseModel === canvasAtStart.pixverseImageCliDefaultModel));
     const depthOutputs = depthOutputVideoIds(canvasAtStart.nodes, canvasAtStart.edges);
-    const analysisSourceIds = new Set(canvasAtStart.edges
-      .filter((edge) => {
-        const target = canvasAtStart.nodes.find((item) => item.id === edge.target);
-        return !edge.targetHandle && (target?.data.nodeKind === "replication-analysis" || target?.data.nodeKind === "replication-comparison");
-      })
-      .map((edge) => edge.source)
-      .filter((sourceId) => {
-        const kind = canvasAtStart.nodes.find((item) => item.id === sourceId)?.data.nodeKind;
-        return kind === "image-reference" || kind === "video-reference";
-      }));
     const assignedMediaSources = connectedSources
-      .filter((source) => source.data.nodeKind === "image-reference" || source.data.nodeKind === "video-reference")
+      .filter((source) => mediaKindOf(source) === "image" || mediaKindOf(source) === "video" || mediaKindOf(source) === "audio")
       .filter((source) => {
         const assignment = node.data.referenceAssignments?.[source.id];
         return canUseGenerationMedia(
           assignment,
-          source.data.nodeKind === "video-reference",
-          analysisSourceIds.has(source.id),
+          mediaKindOf(source) === "video",
+          false,
           depthOutputs.has(source.id),
-          requiresDepthVideo
+          requiresDepthVideo,
+          true
         );
       })
       .map((source, index) => ({ source, order: node.data.referenceAssignments?.[source.id]?.order ?? index }))
       .sort((a, b) => a.order - b.order)
       .map(({ source }) => source);
     const hasMissingAssignedImage = connectedSources.some((source) => {
-      if (source.data.nodeKind !== "image-reference") return false;
+      if (mediaKindOf(source) !== "image") return false;
       const assignment = node.data.referenceAssignments?.[source.id];
       return Boolean(assignment && !assignment.analysisOnly && assignment.kind === "image" && assignment.alias.trim())
-        && !source.data.attachments.some((attachment) => attachment.kind === "image");
+        && !source.data.attachments.some((attachment) => mediaKindOfAttachment(attachment) === "image");
     });
-    if (hasMissingAssignedImage) {
-      updateNodeData(nodeId, { pixverseStatus: "error", pixverseError: "reference-required" });
+    if (!recovering && hasMissingAssignedImage) {
+      updateNodeData(nodeId, { pixverseStatus: "error", pixverseProgress: undefined, pixverseRunStartedAt: undefined, pixverseError: "reference-required" });
       setStatus(t("workflow.pixverseFailed"));
       return;
     }
-    const imagePaths = assignedMediaSources.flatMap((source) => source.data.nodeKind === "image-reference"
-      ? source.data.attachments.filter((attachment) => attachment.kind === "image").map((attachment) => attachment.storedPath)
+    const connectedImagePaths = assignedMediaSources.flatMap((source) => mediaKindOf(source) === "image"
+      ? source.data.attachments.filter((attachment) => mediaKindOfAttachment(attachment) === "image").map((attachment) => attachment.storedPath)
       : []);
-    const videoPaths = assignedMediaSources.flatMap((source) => source.data.nodeKind === "video-reference"
-      ? source.data.attachments.filter((attachment) => attachment.kind === "video").map((attachment) => attachment.storedPath)
+    const connectedVideoPaths = assignedMediaSources.flatMap((source) => mediaKindOf(source) === "video"
+      ? source.data.attachments.filter((attachment) => mediaKindOfAttachment(attachment) === "video").map((attachment) => attachment.storedPath)
       : []);
+    const connectedAudioPaths = assignedMediaSources.flatMap((source) => mediaKindOf(source) === "audio"
+      ? source.data.attachments.filter((attachment) => mediaKindOfAttachment(attachment) === "audio").map((attachment) => attachment.storedPath)
+      : []);
+    const snapshotAttachments = recoverySnapshot?.references?.map((reference) => reference.attachment) || [];
+    const imagePaths = recovering && recoverySnapshot
+      ? snapshotAttachments.filter((attachment) => attachment.kind === "image").map((attachment) => attachment.storedPath)
+      : connectedImagePaths;
+    const videoPaths = recovering && recoverySnapshot
+      ? snapshotAttachments.filter((attachment) => attachment.kind === "video").map((attachment) => attachment.storedPath)
+      : connectedVideoPaths;
+    const audioPaths = recovering && recoverySnapshot
+      ? snapshotAttachments.filter((attachment) => attachment.kind === "audio").map((attachment) => attachment.storedPath)
+      : connectedAudioPaths;
+    const requestedModel = recovering && recoverySnapshot?.model
+      ? recoverySnapshot.model
+      : mode === "image" && followsImageDefault
+      ? canvasAtStart.pixverseImageDefaultModel
+      : node.data.pixverseModel || "";
+    const generationSnapshot: VideoGenerationSnapshot = recovering && recoverySnapshot
+      ? recoverySnapshot
+      : {
+      provider: "pixverse-cli" as const,
+      model: requestedModel || undefined,
+      mode,
+      prompt,
+      promptSourceNodeId: promptSource?.id,
+      promptSourceField: promptSource?.data.nodeKind === "model-call"
+        ? "modelOutputText"
+        : promptSource?.data.nodeKind === "generic-prompt" && promptSource.data.genericPromptText?.trim()
+          ? "genericPromptText"
+          : "body",
+      parameters: { ...(node.data.pixverseSettings || {}) },
+      references: assignedMediaSources.flatMap((source) => {
+        const kind = mediaKindOf(source);
+        if (kind !== "image" && kind !== "video" && kind !== "audio") return [];
+        const assignment = node.data.referenceAssignments?.[source.id];
+        return source.data.attachments
+          .filter((attachment) => mediaKindOfAttachment(attachment) === kind)
+          .map((attachment) => snapshotGenerationReference(
+            source,
+            attachment,
+            kind === "image" ? "reference-image" : kind === "video" ? "reference-video" : "reference-audio",
+            assignment?.alias,
+            assignment?.purpose,
+            assignment?.order
+          ));
+      }),
+      createdAt: new Date().toISOString()
+    };
 
-    updateNodeData(nodeId, { pixverseStatus: "running", pixverseError: undefined });
+    const connectedOutputs = canvasAtStart.edges
+      .filter((edge) => edge.source === nodeId)
+      .map((edge) => canvasAtStart.nodes.find((item) => item.id === edge.target))
+      .filter((item): item is ScatterNode => canReceiveMediaOutput(item, mode === "image" ? "image" : "video"));
+    const knownRunNumbers = connectedOutputs
+      .map((item) => item.data.pixverseRunNumber)
+      .filter((value): value is number => typeof value === "number");
+    const pendingRunNumber = recovering
+      ? node.data.pixversePendingRunNumber || Math.max(node.data.pixverseRunCount || 0, ...knownRunNumbers) + 1
+      : Math.max(node.data.pixverseRunCount || 0, ...knownRunNumbers) + 1;
+    const runId = recovering ? node.data.pixverseActiveRunId || nanoid() : nanoid();
+    updateNodeData(nodeId, {
+      pixverseStatus: "running",
+      pixverseProgress: "preparing",
+      pixverseRunStartedAt: node.data.pixverseRunStartedAt || Date.now(),
+      pixverseCompletedCount: node.data.pixverseCompletedCount || 0,
+      pixverseTotalCount: node.data.pixverseTotalCount,
+      pixverseTaskStatuses: node.data.pixverseTaskStatuses || [],
+      pixverseActiveRunId: runId,
+      pixversePendingRunNumber: pendingRunNumber,
+      pixverseRecoveryMode: mode,
+      pixverseRecoverySnapshot: generationSnapshot,
+      pixverseError: undefined
+    });
+    setStatus(t(recovering ? "workflow.pixverseRecovering" : "workflow.pixverseRunning"));
+
+    generationRunInFlightRef.current.add(nodeId);
     try {
       const result = await window.scatter.runPixverseGeneration({
         projectPath: project.path,
+        nodeId,
+        ...(project.canvasId ? { canvasId: project.canvasId } : {}),
+        runId,
+        runNumber: pendingRunNumber,
+        outputTitle: mode === "image" ? t("workflow.imageNode") : t("workflow.videoNode"),
+        roundLabel: t("workflow.pixverseRoundLabel", { round: pendingRunNumber }),
+        generationSnapshot,
         mode,
-        model: mode === "image" && followsImageDefault
-          ? canvasAtStart.pixverseImageDefaultModel
-          : node.data.pixverseModel || "",
+        model: requestedModel,
         prompt,
         imagePaths,
         videoPaths,
-        parameters: (node.data.pixverseSettings || {}) as Record<string, PixverseGenerationParameter>
+        audioPaths,
+        parameters: generationSnapshot.parameters as Record<string, PixverseGenerationParameter>,
+        ...(recoveryTaskIds?.length ? { resumeTaskIds: recoveryTaskIds } : {})
+      }, (progress: PixverseGenerationProgress) => {
+        const current = useScatterStore.getState();
+        if (current.project?.path !== project.path) return;
+        if (progress.runRecord && current.document?.canvasId === progress.runRecord.canvasId) {
+          const reconciled = reconcilePixverseRunJournal(current.document, [progress.runRecord]);
+          current.replaceCanvasLive({ nodes: reconciled.nodes, edges: reconciled.edges });
+          return;
+        }
+        updateNodeData(nodeId, {
+          pixverseStatus: "running",
+          pixverseProgress: progress.phase,
+          pixverseRunStartedAt: node.data.pixverseRunStartedAt || Date.now(),
+          pixverseCompletedCount: progress.completedCount ?? 0,
+          pixverseTotalCount: progress.totalCount,
+          pixverseTaskStatuses: progress.taskStatuses || [],
+          ...(progress.taskIds?.length ? {
+            pixverseTaskIds: progress.taskIds,
+            pixverseRecoveryMode: mode,
+            pixverseRecoverySnapshot: generationSnapshot
+          } : {})
+        });
       });
+      if (result.runRecord) {
+        const latest = useScatterStore.getState();
+        if (latest.project?.path === project.path && latest.document?.canvasId === result.runRecord.canvasId) {
+          const reconciled = reconcilePixverseRunJournal(latest.document, [result.runRecord]);
+          latest.replaceCanvasLive({ nodes: reconciled.nodes, edges: reconciled.edges });
+        }
+        if (!result.ok) {
+          setStatus(t(`workflow.pixverseError.${result.error || "generation-failed"}` as "workflow.pixverseError.generation-failed"));
+          return;
+        }
+        setStatus(t("workflow.pixverseCompleted", { count: result.runRecord.completedResults.length }));
+        return;
+      }
       if (!result.ok || !result.attachments.length) {
         const error = result.error || "generation-failed";
-        updateNodeData(nodeId, { pixverseStatus: "error", pixverseError: error });
+        updateNodeData(nodeId, {
+          pixverseStatus: "error",
+          pixverseProgress: undefined,
+          pixverseRunStartedAt: undefined,
+          pixverseError: error,
+          pixverseTaskIds: result.taskIds?.length ? result.taskIds : undefined,
+          pixverseTaskStatuses: undefined,
+          pixverseActiveRunId: result.taskIds?.length ? node.data.pixverseActiveRunId : undefined,
+          pixversePendingRunNumber: result.taskIds?.length ? node.data.pixversePendingRunNumber : undefined,
+          pixverseRecoveryMode: result.taskIds?.length ? mode : undefined,
+          pixverseRecoverySnapshot: result.taskIds?.length ? generationSnapshot : undefined
+        });
         setStatus(t("workflow.pixverseFailed"));
         return;
       }
 
       const latestCanvas = useScatterStore.getState();
       if (latestCanvas.project?.path !== project.path) return;
-      const latestNode = latestCanvas.nodes.find((item) => item.id === nodeId && item.data.nodeKind === "pixverse-generation");
+      const latestNode = latestCanvas.nodes.find((item) => item.id === nodeId && isPixverseGenerationKind(item.data.nodeKind));
       if (!latestNode) return;
       const outputKind = mode === "image" ? "image" : "video";
       const outputNodeKind = outputKind === "image" ? "image-reference" : "video-reference";
@@ -3185,7 +4924,7 @@ function App(): ReactElement {
       const connectedOutputs = latestCanvas.edges
         .filter((edge) => edge.source === nodeId)
         .map((edge) => latestCanvas.nodes.find((item) => item.id === edge.target))
-        .filter((item): item is ScatterNode => Boolean(item && item.data.nodeKind === outputNodeKind));
+        .filter((item): item is ScatterNode => canReceiveMediaOutput(item, outputKind));
       const emptyOutputSlots = connectedOutputs.filter((item) => item.data.attachments.length === 0);
       const previousOutputHasAttachment = connectedOutputs.some((item) =>
         item.id === latestNode.data.pixverseOutputNodeId && item.data.attachments.length > 0);
@@ -3204,9 +4943,9 @@ function App(): ReactElement {
       for (const [index, attachment] of result.attachments.entries()) {
         let outputNode = emptyOutputSlots[index];
         if (!outputNode) {
-          const position = findOpenPositionToRight({
-            x: latestNode.position.x + nodeBounds(latestNode).width + TASK_NODE_HORIZONTAL_GAP,
-            y: latestNode.position.y + index * (TASK_NODE_HEIGHT + TASK_NODE_VERTICAL_GAP)
+          const position = findOpenMediaOutputPositionToRight({
+            x: latestNode.position.x + nodeBounds(latestNode).width + TASK_NODE_HORIZONTAL_GAP + index * (TASK_NODE_WIDTH + TASK_NODE_HORIZONTAL_GAP),
+            y: latestNode.position.y
           }, nextNodes);
           const resultTitle = outputTitle + " · " + t("workflow.pixverseRoundLabel", { round: runNumber }) + " · " + (index + 1);
           outputNode = createWorkflowNode(outputNodeKind, position, resultTitle);
@@ -3216,13 +4955,15 @@ function App(): ReactElement {
         nextNodes = nextNodes.map((item) => item.id === outputNode!.id
           ? { ...item, data: {
             ...item.data,
-            title: item.data.title || outputTitle,
+            title: item.data.nodeKind === "media-reference" ? item.data.title || outputTitle : item.data.title || outputTitle,
             mediaKind: outputKind,
+            mediaRole: "reference" as const,
             attachments: [attachment],
             token: undefined,
             pixverseGenerationNodeId: nodeId,
             pixverseRunNumber: runNumber,
-            pixverseResultIndex: index + 1
+            pixverseResultIndex: index + 1,
+            generationSnapshot
           } }
           : item);
         if (!nextEdges.some((edge) => edge.source === nodeId && edge.target === outputNode!.id)) {
@@ -3259,123 +5000,1235 @@ function App(): ReactElement {
       }
 
       nextNodes = nextNodes.map((item) => item.id === nodeId
-        ? { ...item, data: { ...item.data, pixverseOutputNodeId: outputIds[0], pixverseRunCount: runNumber, pixverseStatus: "completed" as const, pixverseError: undefined } }
+        ? { ...item, data: { ...item.data, pixverseOutputNodeId: outputIds[0], pixverseRunCount: runNumber, pixverseStatus: "completed" as const, pixverseProgress: undefined, pixverseRunStartedAt: undefined, pixverseCompletedCount: undefined, pixverseTotalCount: undefined, pixverseError: undefined, pixverseTaskIds: undefined, pixverseRecoveryMode: undefined, pixverseRecoverySnapshot: undefined } }
         : item);
       commitCanvasChange({ nodes: nextNodes, edges: nextEdges });
       setStatus(t("workflow.pixverseCompleted", { count: result.attachments.length }));
     } catch {
-      updateNodeData(nodeId, { pixverseStatus: "error", pixverseError: "generation-failed" });
+      updateNodeData(nodeId, {
+        pixverseStatus: "error",
+        pixverseProgress: undefined,
+        pixverseRunStartedAt: undefined,
+        pixverseError: "generation-failed",
+        ...(recoveryTaskIds?.length ? {
+          pixverseTaskIds: recoveryTaskIds,
+          pixverseRecoveryMode: mode,
+          pixverseRecoverySnapshot: generationSnapshot
+        } : {})
+      });
       setStatus(t("workflow.pixverseError.generation-failed"));
+    } finally {
+      generationRunInFlightRef.current.delete(nodeId);
     }
   }, [commitCanvasChange, project, setStatus, t, updateNodeData]);
 
+  useEffect(() => {
+    if (!project || !isCanvasView || scatterDocument?.executionMode === "preview-only") return undefined;
+    const pendingRecoveries = nodes.filter((node) => isPixverseGenerationKind(node.data.nodeKind)
+      && node.data.pixverseStatus === "running"
+      && Boolean(node.data.pixverseActiveRunId || node.data.pixverseTaskIds?.length));
+    if (!pendingRecoveries.length) return undefined;
+
+    const identity = projectCanvasIdentity(project);
+    const timer = window.setTimeout(() => {
+      const current = useScatterStore.getState();
+      if (!current.project || projectCanvasIdentity(current.project) !== identity) return;
+      for (const pending of pendingRecoveries) {
+        const latest = current.nodes.find((node) => node.id === pending.id && isPixverseGenerationKind(node.data.nodeKind));
+        if (!latest || latest.data.pixverseStatus !== "running" || !(latest.data.pixverseActiveRunId || latest.data.pixverseTaskIds?.length)
+          || generationRunInFlightRef.current.has(latest.id)) continue;
+        void runPixverseGeneration(latest.id);
+      }
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [isCanvasView, nodes, project, runPixverseGeneration, scatterDocument?.executionMode]);
+
 
   const runViggleRemake = useCallback(async (nodeId: string): Promise<void> => {
+    if (generationRunInFlightRef.current.has(nodeId)) return;
     if (useScatterStore.getState().document?.executionMode === "preview-only") {
       setStatus(t("status.previewOnly"));
+      setViggleRunFeedback({ tone: "negative", message: t("status.previewOnly") });
       return;
     }
     if (!project) return;
     const canvasAtStart = useScatterStore.getState();
     const node = canvasAtStart.nodes.find((item) => item.id === nodeId && item.data.nodeKind === "viggle-remake");
     if (!node || node.data.viggleStatus === "running") return;
+    if (hasUnfilledConnectedMediaInput(nodeId, canvasAtStart.nodes, canvasAtStart.edges)) {
+      const message = t("workflow.mediaInputPending");
+      setStatus(message);
+      setViggleRunFeedback({ tone: "negative", message });
+      return;
+    }
     const connectedSources = canvasAtStart.edges
       .filter((edge) => edge.target === nodeId && !edge.targetHandle)
       .map((edge) => canvasAtStart.nodes.find((item) => item.id === edge.source))
       .filter((item): item is ScatterNode => Boolean(item));
+    const promptSource = connectedSources.find((item) => (item.data.nodeKind === "generic-prompt" && (item.data.genericPromptText?.trim() || item.data.body?.trim()))
+      || (item.data.nodeKind === "model-call" && item.data.modelOutputText?.trim())
+      || (item.data.nodeKind === "text-output" && item.data.body?.trim()))
+      ?? connectedSources.find((item) => (item.data.nodeKind === "task" || !item.data.nodeKind) && item.data.body?.trim());
+    const connectedPrompt = promptSource?.data.nodeKind === "model-call"
+      ? promptSource.data.modelOutputText?.trim() || ""
+      : promptSource?.data.nodeKind === "generic-prompt"
+        ? promptSource.data.genericPromptText?.trim() || promptSource.data.body?.trim() || ""
+        : promptSource?.data.body?.trim() || "";
+    const prompt = connectedPrompt || node.data.vigglePrompt?.trim() || "";
     const assignedMedia = connectedSources
-      .filter((source) => source.data.nodeKind === "image-reference" || source.data.nodeKind === "video-reference")
+      .filter((source) => mediaKindOf(source) !== null)
+      .filter((source) => !isTargetMediaNode(source, canvasAtStart.nodes, canvasAtStart.edges))
       .map((source, index) => ({ source, order: node.data.referenceAssignments?.[source.id]?.order ?? index }))
       .sort((a, b) => a.order - b.order)
       .map(({ source }) => source);
-    const drivingNode = assignedMedia.find((source) => source.data.nodeKind === "video-reference" && source.data.attachments.some((a) => a.kind === "video"));
+    const drivingNode = assignedMedia.find((source) => mediaKindOf(source) === "video" && source.data.attachments.some((a) => a.kind === "video"));
     const drivingAttachment = drivingNode?.data.attachments.find((a) => a.kind === "video");
     if (!drivingNode || !drivingAttachment) {
       updateNodeData(nodeId, { viggleStatus: "error", viggleError: "driving-video-required" });
       setStatus(t("workflow.viggleNoDrivingVideo"));
+      setViggleRunFeedback({ tone: "negative", message: t("workflow.viggleNoDrivingVideo") });
       return;
     }
-    const characterPaths = assignedMedia.flatMap((source) => source.data.nodeKind === "image-reference"
-      ? source.data.attachments.filter((a) => a.kind === "image").map((a) => a.storedPath)
-      : []);
+    if (Number.isFinite(drivingAttachment.durationMs) && Number(drivingAttachment.durationMs) < 5000) {
+      const error = "driving-video-too-short";
+      const message = t(`workflow.viggleError.${error}` as "workflow.viggleError.driving-video-too-short");
+      updateNodeData(nodeId, { viggleStatus: "error", viggleProgressPhase: undefined, viggleRunStartedAt: undefined, viggleError: error });
+      setStatus(message);
+      setViggleRunFeedback({ tone: "negative", message });
+      return;
+    }
+    const characterMaterials = assignedMedia
+      .filter((source) => mediaKindOf(source) === "image")
+      .map((source, index) => ({
+        source,
+        alias: node.data.referenceAssignments?.[source.id]?.alias || `@图${index + 1}`,
+        purpose: node.data.referenceAssignments?.[source.id]?.purpose,
+        order: node.data.referenceAssignments?.[source.id]?.order ?? index
+      }))
+      .flatMap(({ source, alias, purpose }) => source.data.attachments
+        .filter((attachment) => attachment.kind === "image")
+        .map((attachment) => ({ source, attachment, path: attachment.storedPath, alias, purpose })));
+    const characterPaths = characterMaterials.map((material) => material.path);
+    const characterImageAliases = characterMaterials.map((material) => material.alias);
     if (!characterPaths.length) {
       updateNodeData(nodeId, { viggleStatus: "error", viggleError: "character-required" });
       setStatus(t("workflow.viggleNoCharacter"));
+      setViggleRunFeedback({ tone: "negative", message: t("workflow.viggleNoCharacter") });
       return;
     }
     if (characterPaths.length > 10) {
       updateNodeData(nodeId, { viggleStatus: "error", viggleError: "too-many-characters" });
       setStatus(t("workflow.viggleTooManyCharacters"));
+      setViggleRunFeedback({ tone: "negative", message: t("workflow.viggleTooManyCharacters") });
       return;
     }
-    const promptSource = connectedSources.find((item) => (item.data.nodeKind === "generic-prompt" && item.data.genericPromptText?.trim()) || ((item.data.nodeKind === "task" || !item.data.nodeKind) && item.data.body?.trim()));
-    const prompt = node.data.vigglePrompt?.trim() || promptSource?.data.genericPromptText?.trim() || promptSource?.data.body?.trim() || "";
     const enhanceMode = node.data.viggleEnhanceMode || "planner";
-    updateNodeData(nodeId, { viggleStatus: "running", viggleError: undefined });
+    const drivingAssignment = node.data.referenceAssignments?.[drivingNode.id];
+    const generationSnapshot: VideoGenerationSnapshot = {
+      provider: "viggle-remake",
+      model: "Viggle Remake",
+      mode: "remake",
+      prompt,
+      ...(promptSource && connectedPrompt ? {
+        promptSourceNodeId: promptSource.id,
+        promptSourceField: promptSource.data.nodeKind === "model-call"
+          ? "modelOutputText"
+          : promptSource.data.nodeKind === "generic-prompt" && promptSource.data.genericPromptText?.trim()
+            ? "genericPromptText"
+            : "body"
+      } : node.data.vigglePrompt?.trim() ? { promptSourceField: "vigglePrompt" } : {}),
+      parameters: {
+        enhanceMode,
+        watermark: Boolean(node.data.viggleWatermark),
+        ...(typeof drivingAttachment.durationMs === "number" ? { drivingVideoDurationMs: drivingAttachment.durationMs } : {})
+      },
+      references: [
+        snapshotGenerationReference(
+          drivingNode,
+          drivingAttachment,
+          "driving-video",
+          drivingAssignment?.alias || "@视频1",
+          drivingAssignment?.purpose,
+          drivingAssignment?.order
+        ),
+        ...characterMaterials.map(({ source, attachment, alias, purpose }) =>
+          snapshotGenerationReference(source, attachment, "character-image", alias, purpose, node.data.referenceAssignments?.[source.id]?.order))
+      ],
+      createdAt: new Date().toISOString()
+    };
+    const runId = nanoid();
+    const runStartedAt = Date.now();
+    const estimatedCostCredits = viggleCostCredits(enhanceMode, drivingAttachment.durationMs);
+    const provisionalRun: ViggleRunRecord = {
+      runId,
+      enhanceMode,
+      costCredits: 0,
+      estimatedCostCredits,
+      status: "running",
+      createdAt: generationSnapshot.createdAt,
+      phase: "preparing",
+      generationSnapshot
+    };
+    const canvasId = project.canvasId || canvasAtStart.document?.canvasId || "";
+    let reservedNodes = [...canvasAtStart.nodes];
+    let reservedEdges = [...canvasAtStart.edges];
+    const connectedOutputs = reservedEdges
+      .filter((edge) => edge.source === nodeId)
+      .map((edge) => reservedNodes.find((item) => item.id === edge.target))
+      .filter((item): item is ScatterNode => canReceiveMediaOutput(item, "video"));
+    let outputNode = connectedOutputs.find((item) => item.data.attachments.length === 0);
+    if (!outputNode) {
+      outputNode = createWorkflowNode("video-reference", findOpenMediaOutputPositionToRight({
+        x: node.position.x + nodeBounds(node).width + TASK_NODE_HORIZONTAL_GAP,
+        y: node.position.y
+      }, reservedNodes), `${t("workflow.videoNode")} · ${t("results.round", { round: (node.data.viggleRunCount || 0) + 1 })}`);
+      outputNode.selected = false;
+      reservedNodes.push(outputNode);
+    }
+    if (!reservedEdges.some((edge) => edge.source === nodeId && edge.target === outputNode!.id)) {
+      reservedEdges.push({ id: nanoid(), source: nodeId, target: outputNode.id });
+    }
+    const tracking: ViggleRunTracking = {
+      runId,
+      nodeId,
+      projectPath: project.path,
+      canvasId,
+      kind: "remake",
+      outputNodeId: outputNode.id,
+      outputNodeSeed: { ...outputNode, selected: false },
+      estimatedCostCredits,
+      generationSnapshot
+    };
+    reservedNodes = reservedNodes.map((item) => item.id === nodeId ? { ...item, data: {
+      ...item.data,
+      viggleStatus: "running",
+      viggleProgressPhase: "preparing",
+      viggleProgressPercent: undefined,
+      viggleRunStartedAt: runStartedAt,
+      viggleEstimatedCostCredits: estimatedCostCredits,
+      viggleActiveRunId: runId,
+      viggleOutputNodeId: outputNode!.id,
+      viggleJobId: undefined,
+      viggleServiceStatus: undefined,
+      viggleQueuePosition: undefined,
+      viggleEstimatedWaitSeconds: undefined,
+      viggleError: undefined,
+      viggleRunHistory: [...(item.data.viggleRunHistory || []).filter((run) => run.runId !== runId), provisionalRun]
+    } } : item);
+    generationRunInFlightRef.current.add(nodeId);
+    commitCanvasChange({ nodes: reservedNodes, edges: reservedEdges });
     try {
+      await flushCurrentCanvasSave();
+    } catch {
+      generationRunInFlightRef.current.delete(nodeId);
+      const currentNode = useScatterStore.getState().nodes.find((item) => item.id === nodeId);
+      const history = currentNode?.data.viggleRunHistory || [];
+      updateNodeData(nodeId, {
+        viggleStatus: "error", viggleProgressPhase: undefined, viggleProgressPercent: undefined,
+        viggleRunStartedAt: undefined, viggleActiveRunId: undefined, viggleError: "request-failed",
+        viggleRunHistory: [...history.filter((run) => run.runId !== runId), { ...provisionalRun, status: "failed", updatedAt: new Date().toISOString(), error: "request-failed" }]
+      });
+      setStatus(t("status.saveFailed"));
+      return;
+    }
+    setViggleRunFeedback({ tone: "loading", message: t("workflow.viggleStarting") });
+    let unsubscribeProgress = (): void => undefined;
+    try {
+      if (typeof window.scatter?.onViggleProgress !== "function") throw new Error("progress-bridge-unavailable");
+      unsubscribeProgress = window.scatter.onViggleProgress((progress) => {
+        if (progress.nodeId !== nodeId || progress.runId && progress.runId !== runId
+          || useScatterStore.getState().project?.path !== project.path
+          || useScatterStore.getState().project?.canvasId !== canvasId) return;
+        const currentNode = useScatterStore.getState().nodes.find((item) => item.id === nodeId);
+        const previous = currentNode?.data.viggleRunHistory || [];
+        const run: ViggleRunRecord = {
+          ...(previous.find((item) => item.runId === runId) || provisionalRun),
+          ...(progress.jobId ? { jobId: progress.jobId } : {}),
+          phase: progress.phase,
+          progress: progress.progress,
+          serviceStatus: progress.serviceStatus,
+          queuePosition: progress.queuePosition,
+          estimatedWaitSeconds: progress.estimatedWaitSeconds,
+          updatedAt: new Date().toISOString()
+        };
+        updateNodeData(nodeId, {
+          viggleProgressPhase: progress.phase,
+          viggleProgressPercent: progress.progress,
+          viggleJobId: progress.jobId,
+          viggleServiceStatus: progress.serviceStatus,
+          viggleQueuePosition: progress.queuePosition,
+          viggleEstimatedWaitSeconds: progress.estimatedWaitSeconds,
+          viggleRunHistory: [...previous.filter((item) => item.runId !== runId), run]
+        });
+        setViggleRunFeedback({ tone: "loading", message: t(`workflow.viggleProgress.${progress.phase}` as "workflow.viggleProgress.preparing") });
+      });
       const result = await window.scatter.runViggleRemake({
         projectPath: project.path,
         nodeId,
+        tracking,
         drivingVideoPath: drivingAttachment.storedPath,
         drivingVideoDurationMs: drivingAttachment.durationMs,
         characterImagePaths: characterPaths,
+        characterImageAliases,
         prompt,
         enhanceMode,
         watermark: Boolean(node.data.viggleWatermark)
       });
       if (!result.ok || !result.attachments.length) {
-        updateNodeData(nodeId, { viggleStatus: "error", viggleError: result.error || "generation-failed" });
-        setStatus(t("workflow.viggleFailed"));
+        const error = result.error || "generation-failed";
+        const message = t(`workflow.viggleError.${error}` as "workflow.viggleError.generation-failed");
+        const latest = useScatterStore.getState();
+        if (result.runRecord && latest.project?.path === project.path && latest.project?.canvasId === canvasId && latest.document) {
+          const reconciled = reconcileViggleRunJournal(latest.document, [result.runRecord]);
+          commitCanvasChange({ nodes: reconciled.nodes, edges: reconciled.edges });
+        } else {
+          const currentNode = latest.nodes.find((item) => item.id === nodeId);
+          const history = currentNode?.data.viggleRunHistory || [];
+          updateNodeData(nodeId, {
+            viggleStatus: "error", viggleProgressPhase: undefined, viggleProgressPercent: undefined,
+            viggleRunStartedAt: undefined, viggleError: error,
+            viggleRunHistory: [...history.filter((run) => run.runId !== runId), { ...provisionalRun, status: "failed", updatedAt: new Date().toISOString(), error }]
+          });
+        }
+        setStatus(message);
+        setViggleRunFeedback({ tone: "negative", message });
         return;
       }
       const latestCanvas = useScatterStore.getState();
-      if (latestCanvas.project?.path !== project.path) return;
+      if (latestCanvas.project?.path !== project.path || latestCanvas.project?.canvasId !== canvasId) return;
       const latestNode = latestCanvas.nodes.find((item) => item.id === nodeId && item.data.nodeKind === "viggle-remake");
       if (!latestNode) return;
-      const runNumber = (latestNode.data.viggleRunCount || 0) + 1;
-      const connectedOutputs = latestCanvas.edges
-        .filter((edge) => edge.source === nodeId)
-        .map((edge) => latestCanvas.nodes.find((item) => item.id === edge.target))
-        .filter((item): item is ScatterNode => Boolean(item && item.data.nodeKind === "video-reference"));
-      const emptyOutputSlots = connectedOutputs.filter((item) => item.data.attachments.length === 0);
-      let nextNodes = [...latestCanvas.nodes];
-      let nextEdges = [...latestCanvas.edges];
-      let outputNode = emptyOutputSlots[0];
-      if (!outputNode) {
-        const position = findOpenPositionToRight({
-          x: latestNode.position.x + nodeBounds(latestNode).width + TASK_NODE_HORIZONTAL_GAP,
-          y: latestNode.position.y
-        }, nextNodes);
-        outputNode = createWorkflowNode("video-reference", position, `${t("workflow.videoNode")} · ${t("results.round", { round: runNumber })}`);
-        nextNodes.push(outputNode);
-      }
-      const attachment = result.attachments[0];
-      nextNodes = nextNodes.map((item) => item.id === outputNode!.id
-        ? { ...item, data: { ...item.data, title: item.data.title || t("workflow.videoNode"), mediaKind: "video" as const, attachments: [attachment], token: undefined, viggleGenerationNodeId: nodeId, viggleRunNumber: runNumber, viggleResultIndex: 1 } }
-        : item);
-      if (!nextEdges.some((edge) => edge.source === nodeId && edge.target === outputNode!.id)) {
-        nextEdges.push({ id: nanoid(), source: nodeId, target: outputNode.id });
-      }
-      nextNodes = nextNodes.map((item) => item.id === nodeId
-        ? { ...item, data: { ...item.data, viggleOutputNodeId: outputNode!.id, viggleRunCount: runNumber, viggleStatus: "completed" as const, viggleError: undefined, viggleJobId: result.jobId, viggleCostCredits: result.costCredits, viggleRunHistory: [...(latestNode.data.viggleRunHistory || []), { jobId: result.jobId || "", enhanceMode, costCredits: result.costCredits || 0, status: "ready" as const, createdAt: new Date().toISOString(), outputNodeId: outputNode!.id }] } }
-        : item);
-      commitCanvasChange({ nodes: nextNodes, edges: nextEdges });
+      const durableRecord = result.runRecord || {
+        tracking,
+        status: "completed" as const,
+        createdAt: generationSnapshot.createdAt,
+        updatedAt: new Date().toISOString(),
+        phase: "saving" as const,
+        jobId: result.jobId,
+        request: result.requestSnapshot,
+        responses: result.responseSnapshot ? [{ at: new Date().toISOString(), request: result.requestSnapshot, response: result.responseSnapshot }] : [],
+        attachment: result.attachments[0],
+        costCredits: result.costCredits
+      };
+      const reconciled = reconcileViggleRunJournal(latestCanvas.document!, [durableRecord]);
+      commitCanvasChange({ nodes: reconciled.nodes, edges: reconciled.edges });
       setStatus(t("workflow.viggleCompleted"));
+      setViggleRunFeedback({ tone: "positive", message: t("workflow.viggleRoundCompleted", { round: (reconciled.nodes.find((item) => item.id === nodeId)?.data.viggleRunCount || 1) }) });
     } catch {
-      updateNodeData(nodeId, { viggleStatus: "error", viggleError: "generation-failed" });
+      const currentNode = useScatterStore.getState().nodes.find((item) => item.id === nodeId);
+      const history = currentNode?.data.viggleRunHistory || [];
+      updateNodeData(nodeId, {
+        viggleStatus: "error", viggleProgressPhase: undefined, viggleProgressPercent: undefined,
+        viggleRunStartedAt: undefined, viggleActiveRunId: undefined, viggleError: "request-failed",
+        viggleRunHistory: [...history.filter((run) => run.runId !== runId), { ...provisionalRun, status: "failed", updatedAt: new Date().toISOString(), error: "request-failed" }]
+      });
       setStatus(t("workflow.viggleFailed"));
+      setViggleRunFeedback({ tone: "negative", message: t("workflow.viggleFailed") });
+    } finally {
+      unsubscribeProgress();
+      generationRunInFlightRef.current.delete(nodeId);
     }
-  }, [commitCanvasChange, project, setStatus, t, updateNodeData]);
+  }, [commitCanvasChange, flushCurrentCanvasSave, project, setStatus, t, updateNodeData]);
+
+  const stopViggleImageGeneration = useCallback((nodeId: string): void => {
+    const state = useScatterStore.getState();
+    const node = state.nodes.find((item) => item.id === nodeId && item.data.nodeKind === "viggle-image-generation");
+    if (!project || state.project?.path !== project.path || !node || node.data.viggleImageStatus !== "running"
+      || node.data.viggleImageProgressPhase !== "preparing" || node.data.viggleImageJobId) return;
+    const runId = node.data.viggleImageActiveRunId;
+    if (typeof window.scatter?.requestStopViggleSwapDemo === "function") {
+      void window.scatter.requestStopViggleSwapDemo({ projectPath: project.path, nodeId });
+    }
+    const now = new Date().toISOString();
+    const history = node.data.viggleImageRunHistory || [];
+    const previous = history.find((run) => run.runId === runId);
+    const cancelled: ViggleImageRunRecord = {
+      ...(previous || { runId: runId || nanoid(), createdAt: now, estimatedCostCredits: node.data.viggleImageEstimatedCostCredits }),
+      status: "cancelled",
+      phase: "preparing",
+      error: "workflow-stopped",
+      updatedAt: now
+    };
+    updateNodeData(nodeId, {
+      viggleImageStatus: "error",
+      viggleImageProgressPhase: undefined,
+      viggleImageProgressPercent: undefined,
+      viggleImageRunStartedAt: undefined,
+      viggleImageServiceStatus: undefined,
+      viggleImageQueuePosition: undefined,
+      viggleImageEstimatedWaitSeconds: undefined,
+      viggleImageActiveRunId: undefined,
+      viggleImageError: "workflow-stopped",
+      viggleImageRunHistory: [...history.filter((run) => run.runId !== cancelled.runId), cancelled]
+    });
+    const message = t("workflow.viggleImageCancelled");
+    setStatus(message);
+    setViggleRunFeedback({ tone: "negative", message });
+  }, [project, setStatus, t, updateNodeData]);
+
+  const runViggleImageGeneration = useCallback(async (nodeId: string): Promise<void> => {
+    if (generationRunInFlightRef.current.has(nodeId)) return;
+    const initial = useScatterStore.getState();
+    if (initial.document?.executionMode === "preview-only") {
+      setStatus(t("status.previewOnly"));
+      setViggleRunFeedback({ tone: "negative", message: t("status.previewOnly") });
+      return;
+    }
+    if (!project || initial.project?.path !== project.path) return;
+    const node = initial.nodes.find((item) => item.id === nodeId && item.data.nodeKind === "viggle-image-generation");
+    if (!node || node.data.viggleImageStatus === "running") return;
+
+    const inputEdges = initial.edges.filter((edge) => edge.target === nodeId);
+    const promptEdge = inputEdges.find((edge) => edge.targetHandle === "prompt");
+    const promptSource = promptEdge ? initial.nodes.find((item) => item.id === promptEdge.source) : undefined;
+    const connectedPrompt = promptSource?.data.nodeKind === "model-call"
+      ? promptSource.data.modelOutputText?.trim() || promptSource.data.body?.trim() || ""
+      : promptSource?.data.nodeKind === "generic-prompt"
+        ? promptSource.data.genericPromptText?.trim() || promptSource.data.body?.trim() || ""
+        : promptSource?.data.body?.trim() || "";
+    const prompt = connectedPrompt || node.data.viggleImagePrompt?.trim() || "";
+    const failBeforeRun = (error: "prompt-required" | "image-required" | "too-many-images"): void => {
+      updateNodeData(nodeId, { viggleImageStatus: "error", viggleImageProgressPhase: undefined, viggleImageError: error });
+      const message = t(`workflow.viggleSwapDemoError.${error}` as "workflow.viggleSwapDemoError.prompt-required");
+      setStatus(message);
+      setViggleRunFeedback({ tone: "negative", message });
+    };
+    if (!prompt) {
+      failBeforeRun("prompt-required");
+      return;
+    }
+
+    const referenceSources = inputEdges
+      .filter((edge) => edge.targetHandle === "reference-image")
+      .map((edge, index) => ({ source: initial.nodes.find((item) => item.id === edge.source), order: index }))
+      .filter((item): item is { source: ScatterNode; order: number } => Boolean(item.source));
+    if (referenceSources.some(({ source }) => isMediaNode(source) && source.data.attachments.length === 0)) {
+      const message = t("workflow.mediaInputPending");
+      setStatus(message);
+      setViggleRunFeedback({ tone: "negative", message });
+      return;
+    }
+    const references = referenceSources.flatMap(({ source, order }) => source.data.attachments
+      .filter((attachment) => mediaKindOfAttachment(attachment) === "image")
+      .map((attachment) => ({ source, attachment, order })));
+    if (!references.length) {
+      failBeforeRun("image-required");
+      return;
+    }
+    if (references.length > 8) {
+      failBeforeRun("too-many-images");
+      return;
+    }
+
+    const aspectRatio = node.data.viggleImageAspectRatio || "1:1";
+    const resolution = node.data.viggleImageResolution || "1K";
+    const generationSnapshot: VideoGenerationSnapshot = {
+      provider: "viggle-image",
+      model: "Viggle Image",
+      mode: "image-to-image",
+      prompt,
+      ...(promptSource && connectedPrompt ? {
+        promptSourceNodeId: promptSource.id,
+        promptSourceField: promptSource.data.nodeKind === "model-call"
+          ? "modelOutputText"
+          : promptSource.data.nodeKind === "generic-prompt" && promptSource.data.genericPromptText?.trim()
+            ? "genericPromptText" : "body"
+      } : node.data.viggleImagePrompt?.trim() ? { promptSourceField: "viggleImagePrompt" } : {}),
+      parameters: { aspect_ratio: aspectRatio, resolution },
+      references: references.map(({ source, attachment, order }) => snapshotGenerationReference(source, attachment, "reference-image", undefined, undefined, order)),
+      createdAt: new Date().toISOString()
+    };
+    const runId = nanoid();
+    const runStartedAt = Date.now();
+    const estimatedCostCredits = viggleImageCostCredits(resolution);
+    const provisionalRun: ViggleImageRunRecord = {
+      runId,
+      status: "running",
+      createdAt: new Date(runStartedAt).toISOString(),
+      phase: "preparing",
+      estimatedCostCredits,
+      generationSnapshot
+    };
+    const canvasId = project.canvasId || initial.document?.canvasId || "";
+    const runNumber = (node.data.viggleImageRunHistory || []).length + 1;
+    const outputNode = createWorkflowNode("image-reference", findOpenPositionToRight({
+      x: node.position.x + nodeBounds(node).width + TASK_NODE_HORIZONTAL_GAP,
+      y: node.position.y
+    }, initial.nodes), t("workflow.viggleImageOutputTitle", { round: runNumber }));
+    outputNode.selected = false;
+    const tracking: ViggleRunTracking = {
+      runId,
+      nodeId,
+      projectPath: project.path,
+      canvasId,
+      kind: "image-generation",
+      outputNodeId: outputNode.id,
+      outputNodeSeed: outputNode,
+      estimatedCostCredits,
+      generationSnapshot
+    };
+    const nextNodes = initial.nodes.map((item) => item.id === nodeId ? { ...item, data: {
+      ...item.data,
+      viggleImageStatus: "running" as const,
+      viggleImageProgressPhase: "preparing" as const,
+      viggleImageProgressPercent: undefined,
+      viggleImageRunStartedAt: runStartedAt,
+      viggleImageServiceStatus: undefined,
+      viggleImageQueuePosition: undefined,
+      viggleImageEstimatedWaitSeconds: undefined,
+      viggleImageEstimatedCostCredits: estimatedCostCredits,
+      viggleImageActiveRunId: runId,
+      viggleImageJobId: undefined,
+      viggleImageError: undefined,
+      viggleImageRunHistory: [...(item.data.viggleImageRunHistory || []).filter((run) => run.runId !== runId), provisionalRun]
+    } } : item);
+    generationRunInFlightRef.current.add(nodeId);
+    commitCanvasChange({ nodes: nextNodes });
+    try {
+      await flushCurrentCanvasSave();
+    } catch {
+      generationRunInFlightRef.current.delete(nodeId);
+      updateNodeData(nodeId, { viggleImageStatus: "error", viggleImageProgressPhase: undefined, viggleImageProgressPercent: undefined, viggleImageRunStartedAt: undefined, viggleImageActiveRunId: undefined,
+        viggleImageError: "request-failed", viggleImageRunHistory: [...(node.data.viggleImageRunHistory || []), { ...provisionalRun, status: "failed", error: "request-failed", updatedAt: new Date().toISOString() }] });
+      setStatus(t("status.saveFailed"));
+      return;
+    }
+
+    setViggleRunFeedback({ tone: "loading", message: t("workflow.viggleImageRunning") });
+    let unsubscribeProgress = (): void => undefined;
+    const prepWatchdog = window.setTimeout(() => {
+      const current = useScatterStore.getState();
+      const latest = current.nodes.find((item) => item.id === nodeId && item.data.nodeKind === "viggle-image-generation");
+      if (current.project?.path === project.path && current.project?.canvasId === canvasId
+        && latest?.data.viggleImageStatus === "running"
+        && latest.data.viggleImageActiveRunId === runId
+        && latest.data.viggleImageProgressPhase === "preparing"
+        && !latest.data.viggleImageJobId) stopViggleImageGeneration(nodeId);
+    }, 90_000);
+    try {
+      if (typeof window.scatter?.onViggleImageProgress !== "function") throw new Error("progress-bridge-unavailable");
+      unsubscribeProgress = window.scatter.onViggleImageProgress((progress) => {
+        const currentNode = useScatterStore.getState().nodes.find((item) => item.id === nodeId);
+        if (progress.nodeId !== nodeId || progress.runId && progress.runId !== runId
+          || useScatterStore.getState().project?.path !== project.path
+          || useScatterStore.getState().project?.canvasId !== canvasId
+          || currentNode?.data.viggleImageStatus !== "running"
+          || currentNode.data.viggleImageActiveRunId !== runId) return;
+        const history = currentNode.data.viggleImageRunHistory || [];
+        const run: ViggleImageRunRecord = {
+          ...(history.find((item) => item.runId === runId) || provisionalRun),
+          ...(progress.jobId ? { jobId: progress.jobId } : {}),
+          phase: progress.phase,
+          serviceStatus: progress.serviceStatus,
+          progress: progress.progress,
+          queuePosition: progress.queuePosition,
+          estimatedWaitSeconds: progress.estimatedWaitSeconds,
+          updatedAt: new Date().toISOString()
+        };
+        updateNodeData(nodeId, {
+          viggleImageProgressPhase: progress.phase,
+          viggleImageProgressPercent: progress.progress,
+          viggleImageJobId: progress.jobId,
+          viggleImageServiceStatus: progress.serviceStatus,
+          viggleImageQueuePosition: progress.queuePosition,
+          viggleImageEstimatedWaitSeconds: progress.estimatedWaitSeconds,
+          viggleImageError: undefined,
+          viggleImageRunHistory: [...history.filter((item) => item.runId !== runId), run]
+        });
+      });
+      const result = await window.scatter.runViggleImageGeneration({
+        projectPath: project.path,
+        nodeId,
+        tracking,
+        prompt,
+        referenceImagePaths: references.map(({ attachment }) => attachment.storedPath),
+        aspectRatio,
+        resolution
+      });
+      const latest = useScatterStore.getState();
+      if (latest.project?.path !== project.path || latest.project?.canvasId !== canvasId || !latest.document) return;
+      if (result.runRecord) {
+        const reconciled = reconcileViggleRunJournal(latest.document, [result.runRecord]);
+        commitCanvasChange({ nodes: reconciled.nodes, edges: reconciled.edges });
+      } else if (!result.ok || !result.attachment) {
+        const current = useScatterStore.getState().nodes.find((item) => item.id === nodeId);
+        const history = current?.data.viggleImageRunHistory || [];
+        const cancelled = result.error === "workflow-stopped";
+        updateNodeData(nodeId, {
+          viggleImageStatus: "error", viggleImageProgressPhase: undefined, viggleImageProgressPercent: undefined,
+          viggleImageActiveRunId: undefined, viggleImageError: result.error || "generation-failed",
+          viggleImageRunHistory: [...history.filter((run) => run.runId !== runId), {
+            ...(history.find((run) => run.runId === runId) || provisionalRun),
+            status: cancelled ? "cancelled" : "failed", error: result.error || "generation-failed", updatedAt: new Date().toISOString()
+          }]
+        });
+      }
+      if (!result.ok || !result.attachment) {
+        const error = result.error || "generation-failed";
+        const message = t(`workflow.viggleSwapDemoError.${error}` as "workflow.viggleSwapDemoError.generation-failed");
+        setStatus(message);
+        setViggleRunFeedback({ tone: "negative", message });
+      } else {
+        setStatus(t("workflow.viggleImageCompleted"));
+        setViggleRunFeedback({ tone: "positive", message: t("workflow.viggleImageCompleted") });
+      }
+    } catch {
+      const current = useScatterStore.getState().nodes.find((item) => item.id === nodeId);
+      const history = current?.data.viggleImageRunHistory || [];
+      updateNodeData(nodeId, {
+        viggleImageStatus: "error", viggleImageProgressPhase: undefined, viggleImageProgressPercent: undefined,
+        viggleImageActiveRunId: undefined, viggleImageError: "request-failed",
+        viggleImageRunHistory: [...history.filter((run) => run.runId !== runId), {
+          ...(history.find((run) => run.runId === runId) || provisionalRun), status: "failed", error: "request-failed", updatedAt: new Date().toISOString()
+        }]
+      });
+      const message = t("workflow.viggleImageFailed");
+      setStatus(message);
+      setViggleRunFeedback({ tone: "negative", message });
+    } finally {
+      window.clearTimeout(prepWatchdog);
+      unsubscribeProgress();
+      generationRunInFlightRef.current.delete(nodeId);
+    }
+  }, [commitCanvasChange, flushCurrentCanvasSave, project, setStatus, stopViggleImageGeneration, t, updateNodeData]);
+
+  const runViggleSwapDemo = useCallback(async (nodeId: string): Promise<void> => {
+    const initial = useScatterStore.getState();
+    if (!project || initial.project?.path !== project.path || generationRunInFlightRef.current.has(nodeId)) return;
+    const node = initial.nodes.find((item) => item.id === nodeId && item.data.nodeKind === "viggle-swap-demo");
+    if (!node) return;
+    if (hasUnfilledConnectedMediaInput(nodeId, initial.nodes, initial.edges)) {
+      setStatus(t("workflow.mediaInputPending"));
+      return;
+    }
+    const stages: ViggleSwapDemoStage[] = ["three-view", "source-frame", "replaced-frame", "animate"];
+    const stage = node.data.viggleSwapDemoStage || "three-view";
+    const sourceFor = (handleId: string): ScatterNode | undefined => {
+      const edge = initial.edges.find((item) => item.target === nodeId && item.targetHandle === handleId);
+      return edge ? initial.nodes.find((item) => item.id === edge.source) : undefined;
+    };
+    const promptFrom = (promptNode: ScatterNode | undefined): string => {
+      if (!promptNode) return "";
+      if (promptNode.data.nodeKind === "model-call") return promptNode.data.modelOutputText?.trim() || promptNode.data.body?.trim() || "";
+      if (promptNode.data.nodeKind === "generic-prompt") return promptNode.data.genericPromptText?.trim() || promptNode.data.body?.trim() || "";
+      return promptNode.data.body?.trim() || "";
+    };
+    const triPromptNode = sourceFor("tri-view-prompt");
+    const personPhotoNode = sourceFor("person-photo");
+    const keyframePromptNode = sourceFor("keyframe-prompt");
+    const sourceVideoNode = sourceFor("source-video");
+    const triViewPrompt = promptFrom(triPromptNode);
+    const keyframePrompt = promptFrom(keyframePromptNode);
+    const animatePrompt = node.data.viggleSwapDemoAnimatePrompt?.trim() || "";
+    const personPhoto = personPhotoNode?.data.attachments.find((item) => item.kind === "image");
+    const sourceVideo = sourceVideoNode?.data.attachments.find((item) => item.kind === "video");
+    const invalidError = !triViewPrompt || !keyframePrompt ? "prompt-required"
+      : !personPhoto ? "image-required"
+        : !sourceVideo ? "video-required" : null;
+    if (invalidError) {
+      updateNodeData(nodeId, { viggleSwapDemoStatus: "error", viggleSwapDemoError: invalidError });
+      setStatus(t(`workflow.viggleSwapDemoError.${invalidError}` as "workflow.viggleSwapDemoError.request-failed"));
+      return;
+    }
+    const artifacts = node.data.viggleSwapDemoArtifacts || {};
+    const attachmentFor = (outputStage: ViggleSwapDemoStage): Attachment | undefined => {
+      const outputNodeId = artifacts[outputStage]?.outputNodeId;
+      return outputNodeId ? initial.nodes.find((item) => item.id === outputNodeId)?.data.attachments[0] : undefined;
+    };
+    const threeView = attachmentFor("three-view");
+    const sourceFrame = attachmentFor("source-frame");
+    const replacedFrame = attachmentFor("replaced-frame");
+    if (stage === "replaced-frame" && (!threeView || !sourceFrame)) {
+      updateNodeData(nodeId, { viggleSwapDemoStatus: "error", viggleSwapDemoError: "image-required" });
+      setStatus(t("workflow.viggleSwapDemoError.image-required"));
+      return;
+    }
+    if (stage === "animate" && !replacedFrame) {
+      updateNodeData(nodeId, { viggleSwapDemoStatus: "error", viggleSwapDemoError: "image-required" });
+      setStatus(t("workflow.viggleSwapDemoError.image-required"));
+      return;
+    }
+    const prompt = stage === "three-view" ? triViewPrompt : stage === "replaced-frame" ? keyframePrompt : stage === "animate" ? animatePrompt : undefined;
+    const request = {
+      projectPath: project.path,
+      nodeId,
+      stage,
+      ...(prompt ? { prompt } : {}),
+      ...(stage === "three-view" && personPhoto ? { personImagePath: personPhoto.storedPath } : {}),
+      ...(sourceVideo ? { sourceVideoPath: sourceVideo.storedPath, sourceVideoDurationMs: sourceVideo.durationMs } : {}),
+      ...(stage === "replaced-frame" && threeView && sourceFrame ? {
+        threeViewImagePath: threeView.storedPath,
+        sourceFramePath: sourceFrame.storedPath,
+        sourceFrameWidth: node.data.viggleSwapDemoFrameWidth,
+        sourceFrameHeight: node.data.viggleSwapDemoFrameHeight
+      } : {}),
+      ...(stage === "animate" && replacedFrame ? { replacedFramePath: replacedFrame.storedPath } : {}),
+      enhanceMode: node.data.viggleSwapDemoEnhanceMode || "normal",
+      watermark: Boolean(node.data.viggleSwapDemoWatermark)
+    };
+    const generationSnapshot: VideoGenerationSnapshot = {
+      provider: "viggle-remake",
+      model: stage === "three-view" || stage === "replaced-frame" ? "Viggle Image" : stage === "source-frame" ? "FFmpeg" : "Viggle Remake",
+      mode: stage === "three-view" || stage === "replaced-frame" ? "image" : stage === "source-frame" ? "local-extraction" : "remake",
+      prompt: prompt || "",
+      ...(stage === "three-view" && triPromptNode ? { promptSourceNodeId: triPromptNode.id, promptSourceField: triPromptNode.data.nodeKind === "model-call" ? "modelOutputText" as const : triPromptNode.data.nodeKind === "generic-prompt" && triPromptNode.data.genericPromptText?.trim() ? "genericPromptText" as const : "body" as const } : {}),
+      ...(stage === "replaced-frame" && keyframePromptNode ? { promptSourceNodeId: keyframePromptNode.id, promptSourceField: keyframePromptNode.data.nodeKind === "model-call" ? "modelOutputText" as const : keyframePromptNode.data.nodeKind === "generic-prompt" && keyframePromptNode.data.genericPromptText?.trim() ? "genericPromptText" as const : "body" as const } : {}),
+      parameters: {
+        stage,
+        enhanceMode: request.enhanceMode || "normal",
+        watermark: Boolean(request.watermark),
+        ...(stage === "source-frame" ? { frameTimeSeconds: 0 } : {}),
+        ...(typeof sourceVideo?.durationMs === "number" ? { drivingVideoDurationMs: sourceVideo.durationMs } : {})
+      },
+      references: stage === "three-view" && personPhotoNode && personPhoto
+        ? [snapshotGenerationReference(personPhotoNode, personPhoto, "character-image", "人物照片", "三视图角色依据", 0)]
+        : stage === "source-frame" && sourceVideoNode && sourceVideo
+          ? [snapshotGenerationReference(sourceVideoNode, sourceVideo, "driving-video", "驱动视频", "提取原视频首帧", 0)]
+          : stage === "replaced-frame" && threeView && sourceFrame
+            ? [
+              snapshotGenerationReference(initial.nodes.find((item) => item.id === artifacts["three-view"]?.outputNodeId) || node, threeView, "character-image", "角色三视图", "关键帧换人角色参考", 0),
+              snapshotGenerationReference(initial.nodes.find((item) => item.id === artifacts["source-frame"]?.outputNodeId) || node, sourceFrame, "reference-image", "原视频首帧", "保留原视频构图", 1)
+            ]
+            : stage === "animate" && replacedFrame
+              ? [
+                snapshotGenerationReference(initial.nodes.find((item) => item.id === artifacts["replaced-frame"]?.outputNodeId) || node, replacedFrame, "character-image", "换人后的首帧", "Animate 角色外观", 0),
+                ...(sourceVideoNode && sourceVideo ? [snapshotGenerationReference(sourceVideoNode, sourceVideo, "driving-video", "驱动视频", "动作与镜头驱动", 1)] : [])
+              ]
+              : [],
+      createdAt: new Date().toISOString()
+    };
+    const outputType = stage === "animate" ? "video-reference" : "image-reference";
+    const outputKind = stage === "animate" ? "video" : "image";
+    const stageTitleKey = stage === "three-view" ? "workflow.viggleSwapDemoOutput.three-view"
+      : stage === "source-frame" ? "workflow.viggleSwapDemoOutput.source-frame"
+        : stage === "replaced-frame" ? "workflow.viggleSwapDemoOutput.replaced-frame"
+          : "workflow.viggleSwapDemoOutput.animate";
+    const outputTitle = t(stageTitleKey as "workflow.viggleSwapDemoOutput.three-view");
+    const runId = nanoid();
+    const canvasId = project.canvasId || initial.document?.canvasId || "";
+    let reservedNodes = [...initial.nodes];
+    let reservedEdges = [...initial.edges];
+    const stageOutputId = artifacts[stage]?.outputNodeId;
+    const connectedOutputs = reservedEdges.filter((edge) => edge.source === nodeId)
+      .map((edge) => reservedNodes.find((item) => item.id === edge.target))
+      .filter((item): item is ScatterNode => canReceiveMediaOutput(item, outputKind));
+    let outputNode = connectedOutputs.find((item) => item.data.attachments.length === 0)
+      || reservedNodes.find((item) => item.id === stageOutputId && canReceiveMediaOutput(item, outputKind));
+    if (!outputNode) {
+      outputNode = createWorkflowNode(outputType, findOpenMediaOutputPositionToRight({
+        x: node.position.x + nodeBounds(node).width + TASK_NODE_HORIZONTAL_GAP,
+        y: node.position.y
+      }, reservedNodes), outputTitle);
+      outputNode.selected = false;
+      reservedNodes.push(outputNode);
+    }
+    if (!reservedEdges.some((edge) => edge.source === nodeId && edge.target === outputNode!.id)) {
+      reservedEdges.push({ id: nanoid(), source: nodeId, target: outputNode.id });
+    }
+    const tracking: ViggleRunTracking = {
+      runId,
+      nodeId,
+      projectPath: project.path,
+      canvasId,
+      kind: "swap-demo",
+      outputNodeId: outputNode.id,
+      outputNodeSeed: { ...outputNode, selected: false },
+      generationSnapshot
+    };
+    const initialRecord: ViggleSwapDemoStageRecord = {
+      runId,
+      stage,
+      status: "running",
+      phase: "preparing",
+      ...(prompt ? { prompt } : {}),
+      outputNodeId: outputNode.id,
+      request: { stage, ...(prompt ? { prompt } : {}), inputs: generationSnapshot.references?.map((reference) => ({ role: reference.role, name: reference.attachment.originalName })) || [], parameters: generationSnapshot.parameters },
+      createdAt: generationSnapshot.createdAt
+    };
+    const priorRecords = node.data.viggleSwapDemoRecords || [];
+    reservedNodes = reservedNodes.map((item) => item.id === nodeId ? { ...item, data: {
+      ...item.data,
+      viggleSwapDemoStatus: "running",
+      viggleSwapDemoPhase: "preparing",
+      viggleSwapDemoPercent: undefined,
+      viggleSwapDemoJobId: undefined,
+      viggleSwapDemoError: undefined,
+      viggleSwapDemoStopRequested: false,
+      viggleActiveRunId: runId,
+      viggleSwapDemoRecords: [...priorRecords.filter((record) => record.runId !== runId), initialRecord]
+    } } : item);
+    commitCanvasChange({ nodes: reservedNodes, edges: reservedEdges });
+    generationRunInFlightRef.current.add(nodeId);
+    try {
+      await flushCurrentCanvasSave();
+    } catch {
+      generationRunInFlightRef.current.delete(nodeId);
+      updateNodeData(nodeId, { viggleSwapDemoStatus: "error", viggleSwapDemoPhase: undefined, viggleSwapDemoError: "request-failed", viggleActiveRunId: undefined });
+      setStatus(t("status.saveFailed"));
+      return;
+    }
+    const trackedRequest = { ...request, tracking, runKind: "swap-demo" as const };
+    const unsubscribeProgress = window.scatter.onViggleSwapDemoProgress((progress) => {
+      if (progress.nodeId !== nodeId || useScatterStore.getState().project?.path !== project.path || useScatterStore.getState().project?.canvasId !== canvasId) return;
+      const current = useScatterStore.getState().nodes.find((item) => item.id === nodeId);
+      const records = current?.data.viggleSwapDemoRecords || [];
+      const previousRecord = records.find((record) => record.runId === runId) || initialRecord;
+      const nextRecord: ViggleSwapDemoStageRecord = {
+        ...previousRecord,
+        status: "running",
+        phase: progress.phase,
+        ...(progress.serviceStatus ? { serviceStatus: progress.serviceStatus } : {}),
+        ...(typeof progress.progress === "number" ? { progress: progress.progress } : {}),
+        ...(typeof progress.queuePosition === "number" ? { queuePosition: progress.queuePosition } : {}),
+        ...(typeof progress.estimatedWaitSeconds === "number" ? { estimatedWaitSeconds: progress.estimatedWaitSeconds } : {}),
+        ...(progress.jobId ? { jobId: progress.jobId } : {}),
+        ...(progress.requestSnapshot ? { request: progress.requestSnapshot } : {}),
+        ...(progress.responseSnapshot ? { response: progress.responseSnapshot } : {})
+      };
+      updateNodeData(nodeId, { viggleSwapDemoRecords: [...records.filter((record) => record.runId !== runId), nextRecord] });
+      updateNodeData(nodeId, {
+        viggleSwapDemoStage: progress.stage,
+        viggleSwapDemoPhase: progress.phase,
+        viggleSwapDemoJobId: progress.jobId,
+        viggleSwapDemoPercent: progress.progress
+      });
+    });
+    try {
+      const result = await window.scatter.runViggleSwapDemoStage(trackedRequest);
+      const resultAttachment = result.attachment;
+      const latest = useScatterStore.getState();
+      if (latest.project?.path !== project.path || latest.project?.canvasId !== canvasId) return;
+      const latestNode = latest.nodes.find((item) => item.id === nodeId && item.data.nodeKind === "viggle-swap-demo");
+      if (!latestNode) return;
+      if (!result.ok || !resultAttachment) {
+        const error = result.error || "generation-failed";
+        const durableRecord: ViggleDurableRunRecord = result.runRecord || {
+          tracking,
+          stage,
+          status: error === "workflow-stopped" ? "stopped" : "failed",
+          createdAt: generationSnapshot.createdAt,
+          updatedAt: new Date().toISOString(),
+          ...(result.jobId ? { jobId: result.jobId } : {}),
+          ...(result.requestSnapshot ? { request: result.requestSnapshot } : {}),
+          responses: result.responseSnapshot ? [{ at: new Date().toISOString(), request: result.requestSnapshot, response: result.responseSnapshot }] : [],
+          error
+        };
+        const reconciled = reconcileViggleRunJournal(latest.document!, [durableRecord]);
+        commitCanvasChange({ nodes: reconciled.nodes, edges: reconciled.edges });
+        const stopped = error === "workflow-stopped" || latestNode.data.viggleSwapDemoStopRequested;
+        if (!stopped) setStatus(t(`workflow.viggleSwapDemoError.${error}` as "workflow.viggleSwapDemoError.request-failed"));
+        return;
+      }
+      const durableRecord: ViggleDurableRunRecord = result.runRecord || {
+        tracking,
+        stage,
+        status: "review",
+        createdAt: generationSnapshot.createdAt,
+        updatedAt: new Date().toISOString(),
+        phase: "saving",
+        jobId: result.jobId,
+        request: result.requestSnapshot,
+        responses: result.responseSnapshot ? [{ at: new Date().toISOString(), request: result.requestSnapshot, response: result.responseSnapshot }] : [],
+        attachment: resultAttachment,
+        costCredits: result.costCredits,
+        width: result.width,
+        height: result.height
+      };
+      const reconciled = reconcileViggleRunJournal(latest.document!, [durableRecord]);
+      commitCanvasChange({ nodes: reconciled.nodes, edges: reconciled.edges });
+      setStatus(stage === "animate" ? t("workflow.viggleSwapDemoCompleted") : t("workflow.viggleSwapDemoReview"));
+    } catch {
+      updateNodeData(nodeId, { viggleSwapDemoStatus: "error", viggleSwapDemoPhase: undefined, viggleSwapDemoPercent: undefined, viggleSwapDemoError: "request-failed", viggleSwapDemoStopRequested: false });
+      setStatus(t("workflow.viggleSwapDemoError.request-failed"));
+    } finally {
+      unsubscribeProgress();
+      generationRunInFlightRef.current.delete(nodeId);
+    }
+  }, [commitCanvasChange, flushCurrentCanvasSave, project, setStatus, t, updateNodeData]);
+
+  const runViggleSwapDemo2 = useCallback(async (nodeId: string): Promise<void> => {
+    const initial = useScatterStore.getState();
+    if (!project || initial.project?.path !== project.path || generationRunInFlightRef.current.has(nodeId)) return;
+    if (initial.document?.executionMode === "preview-only") {
+      setStatus(t("status.previewOnly"));
+      return;
+    }
+    const node = initial.nodes.find((item) => item.id === nodeId && item.data.nodeKind === "viggle-swap-demo2");
+    if (!node) return;
+    if (hasUnfilledConnectedMediaInput(nodeId, initial.nodes, initial.edges)) {
+      setStatus(t("workflow.viggleSwapDemo2InputsPending"));
+      return;
+    }
+    const sourceFor = (handle: string): ScatterNode | undefined => {
+      const edge = initial.edges.find((item) => item.target === nodeId && item.targetHandle === handle);
+      return edge ? initial.nodes.find((item) => item.id === edge.source) : undefined;
+    };
+    const frameNode = sourceFor("replaced-frame");
+    const videoNode = sourceFor("source-video");
+    const frame = frameNode?.data.attachments.find((attachment) => attachment.kind === "image");
+    const video = videoNode?.data.attachments.find((attachment) => attachment.kind === "video");
+    if (!frame || !video) {
+      const invalidError = !frame ? "image-required" : "video-required";
+      updateNodeData(nodeId, { viggleSwapDemo2Status: "error", viggleSwapDemo2Error: invalidError });
+      setStatus(t(`workflow.viggleSwapDemoError.${invalidError}` as "workflow.viggleSwapDemoError.request-failed"));
+      return;
+    }
+    const enhanceMode = node.data.viggleSwapDemo2EnhanceMode || "normal";
+    const prompt = node.data.viggleSwapDemo2Prompt?.trim() || "";
+    const request = {
+      projectPath: project.path,
+      nodeId,
+      stage: "animate" as const,
+      prompt,
+      replacedFramePath: frame.storedPath,
+      sourceVideoPath: video.storedPath,
+      sourceVideoDurationMs: video.durationMs,
+      enhanceMode,
+      watermark: Boolean(node.data.viggleSwapDemo2Watermark)
+    };
+    const generationSnapshot: VideoGenerationSnapshot = {
+      provider: "viggle-remake",
+      model: "Viggle Remake",
+      mode: "remake",
+      prompt,
+      parameters: {
+        stage: "animate",
+        enhanceMode,
+        watermark: Boolean(node.data.viggleSwapDemo2Watermark),
+        ...(typeof video.durationMs === "number" ? { drivingVideoDurationMs: video.durationMs } : {})
+      },
+      references: [
+        snapshotGenerationReference(frameNode!, frame, "character-image", t("workflow.viggleSwapDemo2Input.frame"), t("workflow.viggleSwapDemo2Input.frame"), 0),
+        snapshotGenerationReference(videoNode!, video, "driving-video", t("workflow.viggleSwapDemo2Input.video"), t("workflow.viggleSwapDemo2Input.video"), 1)
+      ],
+      createdAt: new Date().toISOString()
+    };
+    const runId = nanoid();
+    const canvasId = project.canvasId || initial.document?.canvasId || "";
+    let reservedNodes = [...initial.nodes];
+    let reservedEdges = [...initial.edges];
+    const connectedOutputs = reservedEdges
+      .filter((edge) => edge.source === nodeId && !edge.sourceHandle)
+      .map((edge) => reservedNodes.find((item) => item.id === edge.target))
+      .filter((item): item is ScatterNode => canReceiveMediaOutput(item, "video"));
+    const previousOutput = reservedNodes.find((item) => item.id === node.data.viggleSwapDemo2OutputNodeId && canReceiveMediaOutput(item, "video"));
+    let outputNode = connectedOutputs.find((item) => item.data.attachments.length === 0) || previousOutput;
+    if (!outputNode) {
+      outputNode = createWorkflowNode("video-reference", findOpenMediaOutputPositionToRight({
+        x: node.position.x + nodeBounds(node).width + TASK_NODE_HORIZONTAL_GAP,
+        y: node.position.y
+      }, reservedNodes), t("workflow.viggleSwapDemo2Output"));
+      outputNode.selected = false;
+      reservedNodes.push(outputNode);
+    }
+    if (!reservedEdges.some((edge) => edge.source === nodeId && edge.target === outputNode!.id && !edge.sourceHandle)) {
+      reservedEdges.push({ id: nanoid(), source: nodeId, target: outputNode.id });
+    }
+    const tracking: ViggleRunTracking = {
+      runId,
+      nodeId,
+      projectPath: project.path,
+      canvasId,
+      kind: "swap-demo2",
+      outputNodeId: outputNode.id,
+      outputNodeSeed: { ...outputNode, selected: false },
+      generationSnapshot
+    };
+    const initialRecord: ViggleSwapDemoStageRecord = {
+      runId,
+      stage: "animate",
+      status: "running",
+      phase: "preparing",
+      outputNodeId: outputNode.id,
+      request: {
+        endpoint: "POST /v1/videos",
+        mode: "Viggle Remake",
+        driving_video: video.originalName,
+        character_image: frame.originalName,
+        ...(prompt ? { prompt } : {}),
+        parameters: generationSnapshot.parameters
+      },
+      createdAt: generationSnapshot.createdAt
+    };
+    reservedNodes = reservedNodes.map((item) => item.id === nodeId ? { ...item, data: {
+      ...item.data,
+      viggleSwapDemo2Status: "running",
+      viggleSwapDemo2Phase: "preparing",
+      viggleSwapDemo2Percent: undefined,
+      viggleSwapDemo2JobId: undefined,
+      viggleSwapDemo2Error: undefined,
+      viggleSwapDemo2OutputNodeId: outputNode!.id,
+      viggleSwapDemo2RequestSnapshot: initialRecord.request,
+      viggleSwapDemo2ResponseSnapshot: undefined,
+      viggleSwapDemo2Record: initialRecord,
+      viggleActiveRunId: runId
+    } } : item);
+    generationRunInFlightRef.current.add(nodeId);
+    commitCanvasChange({ nodes: reservedNodes, edges: reservedEdges });
+    try {
+      await flushCurrentCanvasSave();
+    } catch {
+      generationRunInFlightRef.current.delete(nodeId);
+      updateNodeData(nodeId, { viggleSwapDemo2Status: "error", viggleSwapDemo2Phase: undefined, viggleSwapDemo2Error: "request-failed", viggleActiveRunId: undefined });
+      setStatus(t("status.saveFailed"));
+      return;
+    }
+    const unsubscribeProgress = window.scatter.onViggleSwapDemoProgress((progress) => {
+      const current = useScatterStore.getState();
+      if (progress.nodeId !== nodeId || current.project?.path !== project.path || current.project?.canvasId !== canvasId) return;
+      const currentNode = current.nodes.find((item) => item.id === nodeId);
+      const previousRecord = currentNode?.data.viggleSwapDemo2Record || initialRecord;
+      const nextRecord: ViggleSwapDemoStageRecord = {
+        ...previousRecord,
+        status: "running",
+        phase: progress.phase,
+        ...(progress.serviceStatus ? { serviceStatus: progress.serviceStatus } : {}),
+        ...(typeof progress.progress === "number" ? { progress: progress.progress } : {}),
+        ...(typeof progress.queuePosition === "number" ? { queuePosition: progress.queuePosition } : {}),
+        ...(typeof progress.estimatedWaitSeconds === "number" ? { estimatedWaitSeconds: progress.estimatedWaitSeconds } : {}),
+        ...(progress.jobId ? { jobId: progress.jobId } : {}),
+        ...(progress.requestSnapshot ? { request: progress.requestSnapshot } : {}),
+        ...(progress.responseSnapshot ? {
+          response: progress.responseSnapshot,
+          responses: [...(previousRecord.responses || []), {
+            at: new Date().toISOString(),
+            ...(progress.requestSnapshot?.endpoint ? { endpoint: String(progress.requestSnapshot.endpoint) } : {}),
+            ...(progress.requestSnapshot ? { request: progress.requestSnapshot } : {}),
+            response: progress.responseSnapshot
+          }].slice(-20)
+        } : {})
+      };
+      updateNodeData(nodeId, {
+        viggleSwapDemo2Phase: progress.phase,
+        viggleSwapDemo2JobId: progress.jobId,
+        viggleSwapDemo2Percent: progress.progress,
+        viggleSwapDemo2RequestSnapshot: progress.requestSnapshot || previousRecord.request,
+        viggleSwapDemo2ResponseSnapshot: progress.responseSnapshot || previousRecord.response,
+        viggleSwapDemo2Record: nextRecord
+      });
+    });
+    try {
+      const result = await window.scatter.runViggleSwapDemoStage({ ...request, tracking, runKind: "swap-demo2" });
+      const latest = useScatterStore.getState();
+      if (latest.project?.path !== project.path || latest.project?.canvasId !== canvasId || !latest.document) return;
+      const latestNode = latest.nodes.find((item) => item.id === nodeId && item.data.nodeKind === "viggle-swap-demo2");
+      if (!latestNode) return;
+      const requestSnapshot = result.requestSnapshot || {
+        endpoint: "POST /v1/videos",
+        mode: "Viggle Remake",
+        driving_video: video.originalName,
+        character_image: frame.originalName,
+        ...(prompt ? { prompt } : {}),
+        enhance_mode: enhanceMode
+      };
+      const error = result.error || (!result.ok || !result.attachment ? "generation-failed" : undefined);
+      const durableRecord: ViggleDurableRunRecord = result.runRecord || {
+        tracking,
+        stage: "animate",
+        status: error ? error === "workflow-stopped" ? "stopped" : "failed" : "completed",
+        createdAt: generationSnapshot.createdAt,
+        updatedAt: new Date().toISOString(),
+        ...(result.jobId ? { jobId: result.jobId } : {}),
+        request: result.requestSnapshot || requestSnapshot,
+        responses: result.responseSnapshot ? [{ at: new Date().toISOString(), request: result.requestSnapshot || requestSnapshot, response: result.responseSnapshot }] : [],
+        ...(result.attachment ? { attachment: result.attachment } : {}),
+        ...(typeof result.costCredits === "number" ? { costCredits: result.costCredits } : {}),
+        ...(error ? { error } : {})
+      };
+      const reconciled = reconcileViggleRunJournal(latest.document, [durableRecord]);
+      commitCanvasChange({ nodes: reconciled.nodes, edges: reconciled.edges });
+      if (error) setStatus(t(`workflow.viggleSwapDemoError.${error}` as "workflow.viggleSwapDemoError.request-failed"));
+      else setStatus(t("workflow.viggleSwapDemo2Completed"));
+    } catch {
+      const latest = useScatterStore.getState();
+      if (latest.project?.path === project.path && latest.project?.canvasId === canvasId) {
+        updateNodeData(nodeId, {
+          viggleSwapDemo2Status: "running",
+          viggleSwapDemo2Phase: undefined,
+          viggleSwapDemo2Error: "request-failed"
+        });
+        setStatus(t("workflow.viggleSwapDemo2Running"));
+      }
+    } finally {
+      unsubscribeProgress();
+      generationRunInFlightRef.current.delete(nodeId);
+    }
+  }, [commitCanvasChange, flushCurrentCanvasSave, project, setStatus, t, updateNodeData]);
+
+  const stopViggleSwapDemo = useCallback((nodeId: string): void => {
+    const state = useScatterStore.getState();
+    const node = state.nodes.find((item) => item.id === nodeId && item.data.nodeKind === "viggle-swap-demo");
+    if (!project || state.project?.path !== project.path || !node) return;
+    if (generationRunInFlightRef.current.has(nodeId)) {
+      void window.scatter.requestStopViggleSwapDemo({ projectPath: project.path, nodeId });
+      updateNodeData(nodeId, { viggleSwapDemoStopRequested: true });
+      return;
+    }
+    if (node.data.viggleSwapDemoStatus !== "completed") updateNodeData(nodeId, { viggleSwapDemoStatus: "stopped", viggleSwapDemoStopRequested: false });
+    setStatus(t("workflow.viggleSwapDemoStopped"));
+  }, [project, setStatus, t, updateNodeData]);
+
+  const restoreAndRetryGeneration = useCallback(async (resultNodeId: string): Promise<void> => {
+    const state = useScatterStore.getState();
+    if (!project || state.project?.path !== project.path) return;
+    const resultNode = state.nodes.find((node) => node.id === resultNodeId);
+    const snapshot = resultNode?.data.generationSnapshot;
+    if (!resultNode || !snapshot) {
+      setStatus(t("workflow.generationRecordUnavailable"));
+      return;
+    }
+    const generationNodeId = snapshot.provider === "pixverse-cli"
+      ? resultNode.data.pixverseGenerationNodeId
+      : resultNode.data.viggleGenerationNodeId;
+    const generationNode = generationNodeId ? state.nodes.find((node) => node.id === generationNodeId) : undefined;
+    if (!generationNode) {
+      setStatus(t("workflow.generationRetrySourceMissing"));
+      return;
+    }
+
+    const incoming = state.edges.filter((edge) => edge.target === generationNode.id);
+    const refs = snapshot.references ?? [];
+    const restoredReferences: Array<{ sourceId: string; attachment: Attachment; reference: VideoGenerationReferenceSnapshot }> = [];
+    for (const reference of refs) {
+      const sourceId = reference.sourceNodeId
+        || state.nodes.find((node) => node.data.title === reference.sourceTitle
+          && node.data.attachments.some((item) => item.id === reference.attachment.id))?.id;
+      const sourceNode = sourceId ? state.nodes.find((node) => node.id === sourceId) : undefined;
+      const storedAttachment = reference.attachment.storedPath && reference.attachment.relativePath
+        ? reference.attachment
+        : sourceNode?.data.attachments.find((item) => item.id === reference.attachment.id);
+      if (!sourceNode || !storedAttachment || (storedAttachment.kind !== "image" && storedAttachment.kind !== "video") || (sourceNode.data.nodeKind !== "image-reference"
+        && sourceNode.data.nodeKind !== "video-reference" && sourceNode.data.nodeKind !== "media-reference")) {
+        setStatus(t("workflow.generationRetryMaterialsUnavailable"));
+        return;
+      }
+      restoredReferences.push({ sourceId: sourceNode.id, attachment: { ...storedAttachment }, reference });
+    }
+
+    const isViggleImageNode = generationNode.data.nodeKind === "viggle-image-generation";
+    const promptSourceId = snapshot.promptSourceNodeId
+      || incoming.filter((edge) => !isViggleImageNode || edge.targetHandle === "prompt").map((edge) => state.nodes.find((node) => node.id === edge.source))
+        .find((node) => node && (node.data.nodeKind === "task" || node.data.nodeKind === "generic-prompt" || node.data.nodeKind === "model-call" || node.data.nodeKind === "text-output"))?.id;
+    const promptSource = promptSourceId ? state.nodes.find((node) => node.id === promptSourceId) : undefined;
+    const promptSourceIsValid = Boolean(promptSource && (promptSource.data.nodeKind === "task" || promptSource.data.nodeKind === "generic-prompt" || promptSource.data.nodeKind === "model-call" || promptSource.data.nodeKind === "text-output" || !promptSource.data.nodeKind));
+    if (isViggleImageNode && promptSourceId && !promptSourceIsValid) {
+      setStatus(t("workflow.generationRetryPromptUnavailable"));
+      return;
+    }
+    if (!isViggleImageNode && !promptSourceIsValid) {
+      setStatus(t("workflow.generationRetryPromptUnavailable"));
+      return;
+    }
+    const promptField = snapshot.promptSourceField
+      || (promptSource?.data.nodeKind === "model-call" ? "modelOutputText"
+        : promptSource?.data.nodeKind === "generic-prompt" && promptSource.data.genericPromptText ? "genericPromptText" : isViggleImageNode && !promptSource ? "viggleImagePrompt" : "body");
+
+    if (isViggleImageNode) {
+      const attachmentsBySource = new Map<string, Attachment[]>();
+      for (const { sourceId, attachment } of restoredReferences) {
+        const attachments = attachmentsBySource.get(sourceId) || [];
+        if (!attachments.some((item) => item.id === attachment.id)) attachments.push(attachment);
+        attachmentsBySource.set(sourceId, attachments);
+      }
+      const imageSourceIds = [...new Set(restoredReferences.map(({ sourceId }) => sourceId))];
+      const nextNodes = state.nodes.map((item): ScatterNode => {
+        const restoredAttachments = attachmentsBySource.get(item.id);
+        if (restoredAttachments) return { ...item, data: { ...item.data, attachments: restoredAttachments, mediaKind: "image" } };
+        if (promptSource && item.id === promptSource.id) return { ...item, data: { ...item.data, [promptField]: snapshot.prompt } };
+        if (item.id !== generationNode.id) return item;
+        const ratio = String(snapshot.parameters.aspect_ratio || "1:1");
+        const resolution = snapshot.parameters.resolution === "2K" ? "2K" : "1K";
+        return { ...item, data: {
+          ...item.data,
+          viggleImagePrompt: snapshot.prompt,
+          viggleImageAspectRatio: (["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"].includes(ratio) ? ratio : "1:1") as ScatterNodeData["viggleImageAspectRatio"],
+          viggleImageResolution: resolution,
+          viggleImageStatus: "idle",
+          viggleImageProgressPhase: undefined,
+          viggleImageActiveRunId: undefined,
+          viggleImageError: undefined
+        } };
+      });
+      const nextEdges = [
+        ...state.edges.filter((edge) => edge.target !== generationNode.id),
+        ...(promptSource ? [{ id: nanoid(), source: promptSource.id, target: generationNode.id, targetHandle: "prompt" }] : []),
+        ...imageSourceIds.map((sourceId) => ({ id: nanoid(), source: sourceId, target: generationNode.id, targetHandle: "reference-image" }))
+      ];
+      commitCanvasChange({ nodes: normalizeReferenceNodes(nextNodes, nextEdges), edges: nextEdges });
+      setStatus(t("workflow.generationRetryRestored"));
+      await runViggleImageGeneration(generationNode.id);
+      return;
+    }
+    if (!promptSource) {
+      setStatus(t("workflow.generationRetryPromptUnavailable"));
+      return;
+    }
+
+    const attachmentsBySource = new Map<string, Attachment[]>();
+    const restoredAssignments: NonNullable<ScatterNode["data"]["referenceAssignments"]> = {};
+    const orderedSourceIds: string[] = [];
+    for (const { sourceId, attachment, reference } of restoredReferences) {
+      const list = attachmentsBySource.get(sourceId) ?? [];
+      if (!list.some((item) => item.id === attachment.id)) list.push(attachment);
+      attachmentsBySource.set(sourceId, list);
+      if (!orderedSourceIds.includes(sourceId)) orderedSourceIds.push(sourceId);
+      restoredAssignments[sourceId] = {
+        kind: attachment.kind === "image" ? "image" : "video",
+        alias: reference.alias || "",
+        purpose: reference.purpose || "",
+        order: reference.order ?? orderedSourceIds.indexOf(sourceId)
+      };
+    }
+
+    const nextNodes: ScatterNode[] = state.nodes.map((node): ScatterNode => {
+      const restoredAttachments = attachmentsBySource.get(node.id);
+      if (restoredAttachments) return { ...node, data: { ...node.data, attachments: restoredAttachments, mediaKind: (restoredAttachments[0]?.kind === "image" ? "image" : "video") as "image" | "video" } };
+      if (node.id === promptSource.id) return { ...node, data: { ...node.data, [promptField]: snapshot.prompt } };
+      if (node.id !== generationNode.id) return node;
+      if (snapshot.provider === "pixverse-cli") {
+        const mode: "image" | "video" = snapshot.mode === "image" ? "image" : "video";
+        const videoMethod: "reference" | "create" = snapshot.mode === "reference" ? "reference" : "create";
+        return { ...node, data: {
+          ...node.data,
+          pixverseMode: mode,
+          pixverseVideoMethod: videoMethod,
+          pixverseModel: snapshot.model || "",
+          pixverseSettings: { ...snapshot.parameters },
+          referenceAssignments: restoredAssignments,
+          pixverseStatus: "idle" as const,
+          pixverseError: undefined
+        } };
+      }
+      return { ...node, data: {
+        ...node.data,
+        viggleEnhanceMode: snapshot.parameters.enhanceMode === "normal" || snapshot.parameters.enhanceMode === "agent" ? snapshot.parameters.enhanceMode : "planner",
+        viggleWatermark: Boolean(snapshot.parameters.watermark),
+        referenceAssignments: restoredAssignments,
+        viggleStatus: "idle" as const,
+        viggleError: undefined
+      } };
+    });
+    const restoredInputIds = [...new Set([promptSource.id, ...orderedSourceIds])];
+    const nextEdges = [
+      ...state.edges.filter((edge) => edge.target !== generationNode.id),
+      ...restoredInputIds.map((sourceId) => ({ id: nanoid(), source: sourceId, target: generationNode.id }))
+    ];
+    commitCanvasChange({ nodes: normalizeReferenceNodes(nextNodes, nextEdges), edges: nextEdges });
+    setStatus(t("workflow.generationRetryRestored"));
+    if (snapshot.provider === "pixverse-cli") await runPixverseGeneration(generationNode.id);
+    else await runViggleRemake(generationNode.id);
+  }, [commitCanvasChange, normalizeReferenceNodes, project, runPixverseGeneration, runViggleImageGeneration, runViggleRemake, setStatus, t]);
 
   const duplicateNode = useCallback(
     (nodeId: string) => {
       const source = nodes.find((node) => node.id === nodeId);
       if (!source) return;
+      const preferredPosition = {
+        x: source.position.x + nodeBounds(source).width + 48,
+        y: source.position.y
+      };
       const duplicate: ScatterNode = {
-        ...duplicateNodeAt(source, {
-          x: source.position.x + 32,
-          y: source.position.y + 32
-        }),
+        ...duplicateNodeAt(source, preferredPosition),
         data: {
           ...source.data,
           attachments: source.data.attachments.map((attachment) => ({ ...attachment })),
@@ -3384,7 +6237,7 @@ function App(): ReactElement {
             genericPromptStatus: source.data.genericPromptText?.trim() ? "ready" as const : "idle" as const,
             genericPromptError: undefined
           } : {}),
-          ...(source.data.nodeKind === "pixverse-generation" ? {
+          ...(isPixverseGenerationKind(source.data.nodeKind) ? {
             pixverseStatus: "idle" as const,
             pixverseError: undefined,
             pixverseOutputNodeId: undefined
@@ -3403,11 +6256,33 @@ function App(): ReactElement {
     [commitCanvasChange, nodes, setSelectedNodeId, t]
   );
 
+  const removeAttachment = useCallback((nodeId: string, attachmentId: string) => {
+    const sourceNode = nodes.find((node) => node.id === nodeId);
+    const removedAttachment = sourceNode?.data.attachments.find((attachment) => attachment.id === attachmentId);
+    removeAttachmentFromStore(nodeId, attachmentId);
+    if (!removedAttachment) return;
+
+    const remainingNodes = nodes.map((node) => node.id === nodeId
+      ? { ...node, data: { ...node.data, attachments: node.data.attachments.filter((attachment) => attachment.id !== attachmentId) } }
+      : node);
+    setModelLibrary((current) => {
+      const next = pruneSavedMediaForRemovedAttachments(current, [removedAttachment], remainingNodes);
+      return next.length === current.length ? current : next;
+    });
+  }, [nodes, removeAttachmentFromStore, setModelLibrary]);
+
   const deleteNode = useCallback(
     (nodeId: string) => {
+      const removedNode = nodes.find((node) => node.id === nodeId);
       const nextNodes0 = nodes.filter((node) => node.id !== nodeId);
       const nextEdges = edgesForExistingNodes(edges, nextNodes0);
       const nextNodes = normalizeReferenceNodes(nextNodes0, nextEdges);
+      if (removedNode) {
+        setModelLibrary((current) => {
+          const next = pruneSavedMediaForRemovedAttachments(current, removedNode.data.attachments, nextNodes0);
+          return next.length === current.length ? current : next;
+        });
+      }
       clearConnectionHoverTarget();
       commitCanvasChange({
         nodes: nextNodes,
@@ -3418,18 +6293,138 @@ function App(): ReactElement {
         setSelectedNodeId(null);
       }
     },
-    [clearConnectionHoverTarget, commitCanvasChange, edges, nodes, normalizeReferenceNodes, selectedNodeId, setSelectedNodeId]
+    [clearConnectionHoverTarget, commitCanvasChange, edges, nodes, normalizeReferenceNodes, selectedNodeId, setModelLibrary, setSelectedNodeId]
   );
 
 
   const restoreHistoryVersionById = useCallback(async (versionId: string): Promise<void> => {
     if (!project) return;
-    const document = await window.scatter.restoreHistoryVersion(project.path, versionId);
-    lastSavedDocumentKeyRef.current = documentContentKey(document.projectName, document.nodes, document.edges, document.groups ?? [], document.executionMode, document.modelLibrary ?? []);
+    const identity = projectCanvasIdentity(project);
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = null;
+    let document: ScatterDocument;
+    try {
+      document = await window.scatter.restoreHistoryVersion(project.path, versionId, project.canvasId);
+    } catch (error) {
+      const snapshot = latestDocumentSnapshotRef.current;
+      if (snapshot?.identity === identity) {
+        const currentDocument = toDocument(
+          snapshot.projectName,
+          snapshot.nodes,
+          snapshot.edges,
+          snapshot.groups,
+          snapshot.executionMode,
+          snapshot.modelLibrary,
+          snapshot.project.canvasId,
+          snapshot.viewport
+        );
+        const documentKey = documentContentKeyFromDocument(currentDocument);
+        if (documentKey !== lastSavedDocumentKeyRef.current) {
+          void saveDocumentSnapshot(snapshot.project, currentDocument, documentKey);
+        }
+      }
+      throw error;
+    }
+    historyPreviewRequestRef.current += 1;
+    historyPreviewCanvasIdentityRef.current = null;
+    setHistoryPreview(null);
+    setHistoryPreviewViewport(null);
+    lastSavedDocumentKeyRef.current = documentContentKey(document.projectName, document.nodes, document.edges, document.groups ?? [], document.executionMode, document.modelLibrary ?? [], document.canvasId, document.viewport);
     setModelLibrary(document.modelLibrary ?? []);
+    setCanvasViewport(document.viewport);
+    setViewportZoom(document.viewport.zoom);
     setProjectDocument(project, { ...document, nodes: normalizeReferenceNodes(document.nodes, document.edges) });
+    window.requestAnimationFrame(() => {
+      void flowInstanceRef.current?.setViewport(document.viewport, { duration: 0 });
+    });
     setStatus(t("history.restored"));
-  }, [normalizeReferenceNodes, project, setProjectDocument, setStatus, t]);
+  }, [normalizeReferenceNodes, project, saveDocumentSnapshot, setProjectDocument, setStatus, t]);
+
+  const closeHistoryPreview = useCallback((): void => {
+    historyPreviewRequestRef.current += 1;
+    historyPreviewCanvasIdentityRef.current = null;
+    setHistoryPreview(null);
+    setHistoryPreviewViewport(null);
+    setViewportZoom(canvasViewportRef.current.zoom);
+    window.requestAnimationFrame(() => {
+      void flowInstanceRef.current?.setViewport(canvasViewportRef.current, { duration: 0 });
+    });
+  }, []);
+
+  const previewHistoryVersionById = useCallback(async (versionId: string): Promise<void> => {
+    if (!project) return;
+    const requestId = ++historyPreviewRequestRef.current;
+    const version = await window.scatter.getHistoryVersion(project.path, versionId, project.canvasId);
+    if (requestId !== historyPreviewRequestRef.current) return;
+    historyPreviewCanvasIdentityRef.current = `${project.path}\u0000${project.canvasId ?? ""}`;
+    setCanvasTitleEditing(false);
+    setSelectedNodeId(null);
+    setSelectedEdgeIds([]);
+    setSelectedGroupIds([]);
+    setDrawer(null);
+    clearConnectionHoverTarget();
+    setHistoryPreview(version);
+    setHistoryPreviewViewport(version.document.viewport);
+    setViewportZoom(version.document.viewport.zoom);
+    window.requestAnimationFrame(() => {
+      if (requestId === historyPreviewRequestRef.current) {
+        void flowInstanceRef.current?.setViewport(version.document.viewport, { duration: 0 });
+      }
+    });
+  }, [clearConnectionHoverTarget, project, setDrawer, setSelectedNodeId]);
+
+  const restorePreviewedHistoryVersion = useCallback(async (): Promise<void> => {
+    if (!historyPreview) return;
+    if (!window.confirm(t("history.restoreConfirm"))) return;
+    try {
+      await restoreHistoryVersionById(historyPreview.id);
+      setHistoryOpen(false);
+    } catch {
+      setStatus(t("history.restoreFailed"));
+    }
+  }, [historyPreview, restoreHistoryVersionById, setStatus, t]);
+
+  const handleHistoryOpenChange = useCallback((open: boolean): void => {
+    setHistoryOpen(open);
+    if (!open) closeHistoryPreview();
+  }, [closeHistoryPreview]);
+
+  const currentCanvasIdentity = project ? `${project.path}\u0000${project.canvasId ?? ""}` : null;
+  useEffect(() => {
+    if (historyPreview && (activeView !== "canvas" || historyPreviewCanvasIdentityRef.current !== currentCanvasIdentity)) {
+      closeHistoryPreview();
+      if (activeView !== "canvas") setHistoryOpen(false);
+    }
+  }, [activeView, closeHistoryPreview, currentCanvasIdentity, historyPreview]);
+
+  const createNamedHistoryVersion = useCallback(async (label: string): Promise<void> => {
+    if (!project) return;
+    const document = toDocument(
+      project.canvasName || project.name,
+      nodes,
+      edges,
+      groups,
+      scatterDocument?.executionMode,
+      modelLibrary,
+      project.canvasId,
+      canvasViewport
+    );
+    await window.scatter.createNamedHistoryVersion(project.path, document, label);
+    setHistoryRefreshKey((current) => current + 1);
+    setStatus(t("history.versionSaved"));
+  }, [canvasViewport, edges, groups, modelLibrary, nodes, project, scatterDocument?.executionMode, setStatus, t]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (!(event.metaKey || event.ctrlKey) || !event.altKey || event.key.toLowerCase() !== "s") return;
+      if (!project || !isCanvasView || isEditableTarget(event.target)) return;
+      event.preventDefault();
+      setHistoryOpen(true);
+      void createNamedHistoryVersion(t("history.manualDefaultLabel"));
+    };
+    window.addEventListener("keydown", onKeyDown, { capture: true });
+    return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
+  }, [createNamedHistoryVersion, isCanvasView, project, t]);
 
   const applyVigglePreset = useCallback((settings: VigglePresetSettings): void => {
     const targetId = presetsNodeId || selectedNodeId;
@@ -3451,24 +6446,141 @@ function App(): ReactElement {
   }, [commitCanvasChange, getVisibleCanvasCenterPosition, isCanvasView, nodes, project, setSelectedNodeId, setStatus, t]);
 
   const pickMediaNodeForSelected = useCallback((mediaNodeId: string): void => {
-    if (!selectedNode || (selectedNode.data.nodeKind !== "viggle-remake" && selectedNode.data.nodeKind !== "pixverse-generation")) return;
-    if (edges.some((edge) => edge.source === mediaNodeId && edge.target === selectedNode.id)) return;
-    const nextEdges = [...edges, { id: nanoid(), source: mediaNodeId, target: selectedNode.id }];
+    const isViggleImageNode = selectedNode?.data.nodeKind === "viggle-image-generation";
+    if (!selectedNode || (!isViggleImageNode && selectedNode.data.nodeKind !== "viggle-remake" && !isPixverseGenerationKind(selectedNode.data.nodeKind))) return;
+    const sourceNode = nodes.find((node) => node.id === mediaNodeId);
+    const sourceMediaKind = mediaKindOf(sourceNode);
+    if (!sourceNode || !sourceMediaKind) return;
+    if (isViggleImageNode && sourceMediaKind !== "image") {
+      setStatus(t("picker.notCompatible"));
+      return;
+    }
+    const targetHandle = isViggleImageNode ? "reference-image" : undefined;
+    if (edges.some((edge) => edge.source === mediaNodeId && edge.target === selectedNode.id && edge.targetHandle === targetHandle)) {
+      setStatus(t("picker.alreadyConnected"));
+      return;
+    }
+
+    let baseEdges = edges;
+    if (selectedNode.data.nodeKind === "viggle-remake") {
+      if (isTargetMediaNode(sourceNode, nodes, edges)) {
+        setStatus(t("picker.targetUnavailable"));
+        return;
+      }
+      if (sourceMediaKind === "image") {
+        const characterCount = edges.filter((edge) => edge.target === selectedNode.id
+          && !edge.targetHandle
+          && mediaKindOf(nodes.find((node) => node.id === edge.source)) === "image").length;
+        if (characterCount >= 10) {
+          setStatus(t("workflow.viggleTooManyCharacters"));
+          return;
+        }
+      } else {
+        baseEdges = edges.filter((edge) => !(edge.target === selectedNode.id
+          && !edge.targetHandle
+          && mediaKindOf(nodes.find((node) => node.id === edge.source)) === "video"));
+      }
+    } else if (isViggleImageNode) {
+      const existingImageCount = edges
+        .filter((edge) => edge.target === selectedNode.id && edge.targetHandle === "reference-image")
+        .flatMap((edge) => nodes.find((node) => node.id === edge.source)?.data.attachments || [])
+        .filter((attachment) => mediaKindOfAttachment(attachment) === "image").length;
+      const addedImageCount = sourceNode.data.attachments.filter((attachment) => mediaKindOfAttachment(attachment) === "image").length;
+      if (existingImageCount + addedImageCount > 8) {
+        setStatus(t("workflow.viggleSwapDemoError.too-many-images"));
+        return;
+      }
+    }
+
+    const connection = { source: mediaNodeId, target: selectedNode.id, ...(targetHandle ? { targetHandle } : {}) };
+    if (!isConnectionAllowed(connection, baseEdges, nodes)) {
+      setStatus(t("picker.notCompatible"));
+      return;
+    }
+    const nextEdges = [...baseEdges, { id: nanoid(), ...connection }];
     commitCanvasChange({ nodes: normalizeReferenceNodes(nodes, nextEdges), edges: nextEdges });
     setStatus(t("picker.picked"));
   }, [commitCanvasChange, edges, nodes, normalizeReferenceNodes, selectedNode, setStatus, t]);
 
-  const pickModelForSelected = useCallback((item: ModelLibraryItem): void => {
-    if (!selectedNode || (selectedNode.data.nodeKind !== "viggle-remake" && selectedNode.data.nodeKind !== "pixverse-generation")) return;
-    const attachment: Attachment = { id: item.attachmentId, kind: "image", source: item.source === "generated" ? "generated" : "upload", originalName: item.originalName, storedPath: item.storedPath, relativePath: item.relativePath, fileUrl: item.fileUrl, mime: item.mime, size: item.size, createdAt: item.createdAt };
-    const position = findOpenPositionToRight({ x: selectedNode.position.x + nodeBounds(selectedNode).width + TASK_NODE_HORIZONTAL_GAP, y: selectedNode.position.y }, nodes);
-    const mediaNode = createWorkflowNode("image-reference", position, item.name);
-    mediaNode.data.attachments = [attachment];
-    const nextNodes = [...nodes, mediaNode];
-    const nextEdges = [...edges, { id: nanoid(), source: mediaNode.id, target: selectedNode.id }];
+  const getEagleBridgeStatus = useCallback(() => window.scatter.getEagleBridgeStatus(), []);
+  const openEagleSelection = useCallback(() => window.scatter.openEagleSelection(), []);
+  const importEagleSelectionForSelectedNode = useCallback(async (): Promise<void> => {
+    const isViggleImageNode = selectedNode?.data.nodeKind === "viggle-image-generation";
+    if (!project || !selectedNode || (!isViggleImageNode && selectedNode.data.nodeKind !== "viggle-remake" && !isPixverseGenerationKind(selectedNode.data.nodeKind))) {
+      throw new Error(t("picker.eagleNoTarget"));
+    }
+
+    const attachments = await window.scatter.importEagleSelectedAssets(project.path);
+    let nextNodes = [...nodes];
+    let nextEdges = [...edges];
+    let importedCount = 0;
+    let skippedCount = 0;
+    let importedVideo = false;
+
+    for (const attachment of attachments) {
+      if (attachment.kind !== "image" && attachment.kind !== "video") {
+        skippedCount += 1;
+        continue;
+      }
+      if (isViggleImageNode && attachment.kind !== "image") {
+        skippedCount += 1;
+        continue;
+      }
+      if (isViggleImageNode) {
+        const existingImageCount = nextEdges
+          .filter((edge) => edge.target === selectedNode.id && edge.targetHandle === "reference-image")
+          .flatMap((edge) => nextNodes.find((node) => node.id === edge.source)?.data.attachments || [])
+          .filter((item) => mediaKindOfAttachment(item) === "image").length;
+        if (existingImageCount >= 8) {
+          skippedCount += 1;
+          continue;
+        }
+      }
+      if (selectedNode.data.nodeKind === "viggle-remake") {
+        if (attachment.kind === "image") {
+          const characterCount = nextEdges.filter((edge) => edge.target === selectedNode.id
+            && !edge.targetHandle
+            && nextNodes.find((node) => node.id === edge.source)?.data.nodeKind === "image-reference").length;
+          if (characterCount >= 10) {
+            skippedCount += 1;
+            continue;
+          }
+        } else {
+          if (importedVideo) {
+            skippedCount += 1;
+            continue;
+          }
+          nextEdges = nextEdges.filter((edge) => !(edge.target === selectedNode.id
+            && !edge.targetHandle
+            && nextNodes.find((node) => node.id === edge.source)?.data.nodeKind === "video-reference"));
+          importedVideo = true;
+        }
+      }
+
+      const kind = attachment.kind === "image" ? "image-reference" : "video-reference";
+      const position = findOpenPositionToLeft({
+        x: selectedNode.position.x - TASK_NODE_WIDTH - TASK_NODE_HORIZONTAL_GAP,
+        y: selectedNode.position.y + importedCount * (TASK_NODE_HEIGHT + TASK_NODE_VERTICAL_GAP)
+      }, nextNodes);
+      const mediaNode = createWorkflowNode(kind, position, attachment.originalName);
+      mediaNode.data.attachments = [attachment];
+      const nextCandidateNodes = [...nextNodes, mediaNode];
+      const connection = { source: mediaNode.id, target: selectedNode.id, ...(isViggleImageNode ? { targetHandle: "reference-image" } : {}) };
+      if (!isConnectionAllowed(connection, nextEdges, nextCandidateNodes)) {
+        skippedCount += 1;
+        continue;
+      }
+      nextNodes = nextCandidateNodes;
+      nextEdges = [...nextEdges, { id: nanoid(), ...connection }];
+      importedCount += 1;
+    }
+
+    if (!importedCount) {
+      throw new Error(t("picker.eagleNothingConnected", { count: skippedCount }));
+    }
     commitCanvasChange({ nodes: normalizeReferenceNodes(nextNodes, nextEdges), edges: nextEdges });
-    setStatus(t("picker.picked"));
-  }, [commitCanvasChange, edges, nodes, normalizeReferenceNodes, selectedNode, setStatus, t]);
+    setStatus(t("picker.eagleImported", { count: importedCount, skipped: skippedCount }));
+  }, [commitCanvasChange, edges, nodes, normalizeReferenceNodes, project, selectedNode, setStatus, t]);
 
   const reuseResultNew = useCallback((generationNodeId: string): void => {
     duplicateNode(generationNodeId);
@@ -3481,45 +6593,13 @@ function App(): ReactElement {
     if (config.kind === "viggle" && selectedNode.data.nodeKind === "viggle-remake" && config.viggle) {
       updateNodeData(selectedNode.id, { viggleEnhanceMode: config.viggle.enhanceMode, vigglePrompt: config.viggle.prompt, viggleWatermark: config.viggle.watermark, viggleStatus: "idle", viggleError: undefined });
       setStatus(t("presets.applied"));
-    } else if (config.kind === "pixverse" && selectedNode.data.nodeKind === "pixverse-generation" && config.pixverse) {
+    } else if (config.kind === "pixverse" && isPixverseGenerationKind(selectedNode.data.nodeKind) && config.pixverse) {
       updateNodeData(selectedNode.id, { pixverseMode: config.pixverse.mode, pixverseModel: config.pixverse.model, pixverseSettings: config.pixverse.settings, pixverseStatus: "idle", pixverseError: undefined });
       setStatus(t("presets.applied"));
     }
   }, [nodes, selectedNode, setStatus, t, updateNodeData]);
 
-  const saveResultAsModel = useCallback((item: GeneratedResultItem): void => {
-    if (item.kind !== "image") return;
-    setModelLibrary((current) => {
-      if (current.some((entry) => entry.attachmentId === item.attachment.id)) return current;
-      return [...current, { id: nanoid(), attachmentId: item.attachment.id, name: item.attachment.originalName, tags: [], source: item.attachment.source === "generated" ? "generated" : "upload", originalName: item.attachment.originalName, storedPath: item.attachment.storedPath, relativePath: item.attachment.relativePath, fileUrl: item.attachment.fileUrl, mime: item.attachment.mime, size: item.attachment.size, createdAt: item.attachment.createdAt }];
-    });
-    setStatus(t("results.savedAsModel"));
-  }, [setStatus, t]);
-
-  const uploadModelImages = useCallback((): void => {
-    if (!project) return;
-    const input = document.createElement("input");
-    input.type = "file";
-    input.accept = "image/*";
-    input.multiple = true;
-    input.onchange = async () => {
-      if (!input.files?.length) return;
-      const saved = await window.scatter.saveAttachments(project.path, await filesToInputs(input.files, "upload"));
-      setModelLibrary((current) => [...current, ...saved.filter((a) => a.kind === "image").map((a) => ({ id: nanoid(), attachmentId: a.id, name: a.originalName, tags: [], source: (a.source === "generated" ? "generated" : "upload") as ModelLibraryItem["source"], originalName: a.originalName, storedPath: a.storedPath, relativePath: a.relativePath, fileUrl: a.fileUrl, mime: a.mime, size: a.size, createdAt: a.createdAt }))]);
-    };
-    input.click();
-  }, [project]);
-
-  const renameModelItem = useCallback((id: string, name: string, tags: string[]): void => {
-    setModelLibrary((current) => current.map((item) => item.id === id ? { ...item, name: name.trim() || item.name, tags } : item));
-  }, []);
-
-  const deleteModelItem = useCallback((id: string): void => {
-    setModelLibrary((current) => current.filter((item) => item.id !== id));
-  }, []);
-
   const openResultsView = useCallback((): void => { setActiveView("results"); setDrawer(null); }, [setDrawer]);
-  const openModelsView = useCallback((): void => { setActiveView("models"); setDrawer(null); }, [setDrawer]);
 
   const deleteSelectedEdges = useCallback(() => {
     if (!selectedEdgeIds.length) return;
@@ -3533,180 +6613,83 @@ function App(): ReactElement {
     setSelectedEdgeIds([]);
   }, [commitCanvasChange, edges, nodes, normalizeReferenceNodes, selectedEdgeIds]);
 
-  // --- Figma-style grouping / alignment (pure canvas metadata, never edges) ---
+  // --- Figma-style canvas sections (pure metadata, never edges) ---
   const selectedCanvasNodes = useMemo(() => nodes.filter((node) => Boolean(node.selected)), [nodes]);
   const boundsOfNode = useCallback((node: ScatterNode) => nodeBounds(node), []);
-  const repairCanvasNodeOverlaps = useCallback((priorityIds: string[] = [], reflowAutoLayout = false) => {
-    const state = useScatterStore.getState();
-    if (state.nodes.length < 2) return;
-
-    let nextNodes = state.nodes;
-    const preferredIds = new Set(priorityIds);
-    if (reflowAutoLayout) {
-      for (const group of state.groups) {
-        if (!group.layout || !group.nodeIds.some((id) => preferredIds.has(id))) continue;
-        const patch = applyGroupLayoutPositions(group, nextNodes, state.groups, (node) => nodeBounds(node));
-        nextNodes = applyPositionPatch(nextNodes, patch);
-        for (const id of collectGroupMemberIds(group.id, state.groups)) preferredIds.add(id);
-      }
-    }
-
-    const rigidGroups = state.groups
-      .filter((group) => !group.parentGroupId)
-      .map((group) => collectGroupMemberIds(group.id, state.groups));
-    const collisionPatch = preventNodeOverlaps(nextNodes, [...preferredIds], (node) => nodeBounds(node), rigidGroups);
-    if (collisionPatch.length) nextNodes = applyPositionPatch(nextNodes, collisionPatch);
-
-    const positionsChanged = nextNodes.some((node, index) => {
-      const previous = state.nodes[index];
-      return !previous || previous.id !== node.id
-        || previous.position.x !== node.position.x
-        || previous.position.y !== node.position.y;
+  const connectionNodeOptions = useMemo<ConnectionNodeOption[]>(() => {
+    if (!connectionNodePicker) return [];
+    const specs: Array<{ kind: WorkflowNodeKind; key: string; icon: string }> = [
+      { kind: "task", key: "task.defaultTitle", icon: "tasks" },
+      { kind: "model-call", key: "workflow.modelCallNode", icon: "sparkles" },
+      { kind: "text-output", key: "workflow.modelCallOutputNode", icon: "file-presentation" },
+      { kind: "media-reference", key: "workflow.mediaNode", icon: "image-square" },
+      { kind: "audio-reference", key: "workflow.audioNode", icon: "voice-5-bars, soundwave.svg" },
+      { kind: "viggle-remake", key: "workflow.viggleRemakeNode", icon: "video" },
+      { kind: "viggle-image-generation", key: "workflow.viggleImageGenerationNode", icon: "image-square" },
+      { kind: "viggle-swap-demo", key: "workflow.viggleSwapDemoNode", icon: "video" },
+      { kind: "viggle-swap-demo2", key: "workflow.viggleSwapDemo2Node", icon: "video" },
+      { kind: "pixverse-image-generation", key: "workflow.pixverseImageGenerationNode", icon: "image-square" },
+      { kind: "pixverse-video-generation", key: "workflow.pixverseVideoGenerationNode", icon: "video" },
+      { kind: "depth-conversion", key: "workflow.depthNode", icon: "video" },
+      { kind: "audio-extract", key: "workflow.audioExtractNode", icon: "voice-5-bars, soundwave.svg" },
+      { kind: "video-processing", key: "workflow.videoProcessingNode", icon: "video" },
+      { kind: "multitrack-editor", key: "workflow.multitrackEditorNode", icon: "video" },
+      { kind: "video-first-frame-replace", key: "workflow.firstFrameReplaceNode", icon: "video" },
+      { kind: "seedance-generation", key: "workflow.seedanceGenerationNode", icon: "sparkles" }
+    ];
+    const sourceNode = nodes.find((node) => node.id === connectionNodePicker.start.nodeId);
+    if (!sourceNode) return [];
+    return specs.flatMap((spec) => {
+      const label = spec.kind === "task"
+        ? t("task.defaultTitle", { count: nodes.length + 1 })
+        : t(spec.key as "workflow.genericPromptNode");
+      const candidate = spec.kind === "task"
+        ? emptyNode(connectionNodePicker.flowPosition, nodes, t)
+        : createWorkflowNode(spec.kind, connectionNodePicker.flowPosition, label);
+      const connection = connectionNodePicker.start.handleType === "source"
+        ? { source: sourceNode.id, sourceHandle: connectionNodePicker.start.handleId, target: candidate.id }
+        : { source: candidate.id, target: sourceNode.id, targetHandle: connectionNodePicker.start.handleId };
+      return isConnectionAllowed(connection, edges, [...nodes, candidate]) ? [{ kind: spec.kind, label, icon: spec.icon }] : [];
     });
-    if (!positionsChanged) return;
-
-    previousNodePositionsRef.current = new Map(nextNodes.map((node) => [node.id, { ...node.position }]));
-    state.replaceCanvasLive({ nodes: nextNodes });
-  }, []);
-
-  const flushNodeCollisionRepair = useCallback((priorityIds: string[] = []) => {
-    for (const id of priorityIds) nodeCollisionPriorityIdsRef.current.add(id);
-    const pendingIds = [...nodeCollisionPriorityIdsRef.current];
-    const reflowAutoLayout = nodeCollisionReflowLayoutRef.current;
-    nodeCollisionPriorityIdsRef.current.clear();
-    nodeCollisionReflowLayoutRef.current = false;
-    if (nodeDragActiveRef.current) {
-      for (const id of pendingIds) nodeCollisionPriorityIdsRef.current.add(id);
-      nodeCollisionReflowLayoutRef.current ||= reflowAutoLayout;
+  }, [connectionNodePicker, edges, nodes, t]);
+  const createNodeFromConnectionPicker = useCallback((kind: WorkflowNodeKind): void => {
+    const picker = connectionNodePicker;
+    const option = connectionNodeOptions.find((item) => item.kind === kind);
+    const sourceNode = picker ? nodes.find((node) => node.id === picker.start.nodeId) : undefined;
+    if (!picker || !option || !sourceNode) {
+      setConnectionNodePicker(null);
       return;
     }
-    repairCanvasNodeOverlaps(pendingIds, reflowAutoLayout);
-  }, [repairCanvasNodeOverlaps]);
-
-  const scheduleNodeCollisionRepair = useCallback((priorityIds: string[] = [], reflowAutoLayout = false) => {
-    for (const id of priorityIds) nodeCollisionPriorityIdsRef.current.add(id);
-    nodeCollisionReflowLayoutRef.current ||= reflowAutoLayout;
-    if (nodeCollisionRepairFrameRef.current !== null) return;
-    nodeCollisionRepairFrameRef.current = window.requestAnimationFrame(() => {
-      nodeCollisionRepairFrameRef.current = null;
-      if (nodeDragActiveRef.current) return;
-      flushNodeCollisionRepair();
-    });
-  }, [flushNodeCollisionRepair]);
-
-  useEffect(() => {
-    const projectPath = project?.path ?? null;
-    if (nodeCollisionProjectPathRef.current !== projectPath) {
-      nodeCollisionProjectPathRef.current = projectPath;
-      previousNodePositionsRef.current.clear();
+    const candidate = kind === "task"
+      ? emptyNode(picker.flowPosition, nodes, t)
+      : createWorkflowNode(kind, picker.flowPosition, option.label);
+    const newNode = { ...candidate, selected: true };
+    const connection = picker.start.handleType === "source"
+      ? { source: sourceNode.id, sourceHandle: picker.start.handleId, target: newNode.id }
+      : { source: newNode.id, target: sourceNode.id, targetHandle: picker.start.handleId };
+    if (!isConnectionAllowed(connection, edges, [...nodes, newNode])) {
+      setConnectionNodePicker(null);
+      return;
     }
-
-    const previous = previousNodePositionsRef.current;
-    const current = new Map(nodes.map((node) => [node.id, { ...node.position }]));
-    const movedOrAddedIds = nodes
-      .filter((node) => {
-        const old = previous.get(node.id);
-        return !old || old.x !== node.position.x || old.y !== node.position.y;
-      })
-      .map((node) => node.id);
-    const removedNode = previous.size !== current.size;
-    previousNodePositionsRef.current = current;
-
-    if (!project || !isCanvasView || nodeDragActiveRef.current) return;
-    if (movedOrAddedIds.length || removedNode) scheduleNodeCollisionRepair(movedOrAddedIds);
-  }, [isCanvasView, nodes, project, scheduleNodeCollisionRepair]);
-
-  useEffect(() => {
-    const root = canvasShellRef.current;
-    if (!project || !isCanvasView || !root || typeof ResizeObserver === "undefined") return;
-
-    const sizes = new Map<HTMLElement, { width: number; height: number }>();
-    const resizeObserver = new ResizeObserver((entries) => {
-      const resizedIds: string[] = [];
-      for (const entry of entries) {
-        const element = entry.target as HTMLElement;
-        const id = element.getAttribute("data-id");
-        if (!id) continue;
-        const next = { width: element.offsetWidth, height: element.offsetHeight };
-        if (next.width < 1 || next.height < 1) continue;
-        const previous = sizes.get(element);
-        sizes.set(element, next);
-        if (!previous || Math.abs(previous.width - next.width) > 1 || Math.abs(previous.height - next.height) > 1) {
-          resizedIds.push(id);
-        }
-      }
-      if (resizedIds.length) scheduleNodeCollisionRepair(resizedIds, true);
-    });
-
-    const observe = (element: HTMLElement): void => {
-      if (!element.matches(".react-flow__node[data-id]") || sizes.has(element)) return;
-      sizes.set(element, { width: element.offsetWidth, height: element.offsetHeight });
-      resizeObserver.observe(element);
-    };
-    const scan = (element: HTMLElement): string[] => {
-      const found: string[] = [];
-      if (element.matches(".react-flow__node[data-id]")) {
-        observe(element);
-        const id = element.getAttribute("data-id");
-        if (id) found.push(id);
-      }
-      for (const node of element.querySelectorAll<HTMLElement>(".react-flow__node[data-id]")) {
-        observe(node);
-        const id = node.getAttribute("data-id");
-        if (id) found.push(id);
-      }
-      return found;
-    };
-    const unobserve = (element: HTMLElement): void => {
-      if (element.matches(".react-flow__node[data-id]")) {
-        resizeObserver.unobserve(element);
-        sizes.delete(element);
-      }
-      for (const node of element.querySelectorAll<HTMLElement>(".react-flow__node[data-id]")) {
-        resizeObserver.unobserve(node);
-        sizes.delete(node);
-      }
-    };
-
-    const initialIds = [...root.querySelectorAll<HTMLElement>(".react-flow__node[data-id]")]
-      .map((element) => element.getAttribute("data-id"))
-      .filter((id): id is string => Boolean(id));
-    for (const element of root.querySelectorAll<HTMLElement>(".react-flow__node[data-id]")) observe(element);
-    if (initialIds.length) scheduleNodeCollisionRepair(initialIds, true);
-
-    const mutationObserver = new MutationObserver((records) => {
-      const addedIds = new Set<string>();
-      for (const record of records) {
-        for (const added of record.addedNodes) {
-          if (!(added instanceof HTMLElement)) continue;
-          for (const id of scan(added)) addedIds.add(id);
-        }
-        for (const removed of record.removedNodes) {
-          if (removed instanceof HTMLElement) unobserve(removed);
-        }
-      }
-      if (addedIds.size) scheduleNodeCollisionRepair([...addedIds], true);
-    });
-    mutationObserver.observe(root, { childList: true, subtree: true });
-
-    return () => {
-      mutationObserver.disconnect();
-      resizeObserver.disconnect();
-      if (nodeCollisionRepairFrameRef.current !== null) {
-        window.cancelAnimationFrame(nodeCollisionRepairFrameRef.current);
-        nodeCollisionRepairFrameRef.current = null;
-      }
-      nodeCollisionPriorityIdsRef.current.clear();
-      nodeCollisionReflowLayoutRef.current = false;
-    };
-  }, [isCanvasView, project, scheduleNodeCollisionRepair]);
+    const nextEdges = [...edges, { ...connection, id: nanoid() } as ScatterEdge];
+    const nextNodes = normalizeReferenceNodes(
+      [...nodes.map((node) => ({ ...node, selected: false })), newNode],
+      nextEdges
+    );
+    commitCanvasChange({ nodes: nextNodes, edges: nextEdges });
+    setSelectedNodeId(newNode.id);
+    setConnectionNodePicker(null);
+  }, [commitCanvasChange, connectionNodeOptions, connectionNodePicker, edges, nodes, normalizeReferenceNodes, setSelectedNodeId, t]);
   const renderedGroups = useMemo(
-    () => renderedGroupFrames(nodes, groups, boundsOfNode),
-    [nodes, groups, boundsOfNode]
+    () => renderedGroupFrames(displayNodes, displayGroups, boundsOfNode),
+    [displayNodes, displayGroups, boundsOfNode]
   );
+  const selectedGroup = selectedGroupId ? groups.find((group) => group.id === selectedGroupId) ?? null : null;
+  const selectedGroupBounds = selectedGroupId ? renderedGroups.find((group) => group.id === selectedGroupId) : undefined;
 
   // Upgrade old visual groups into persistent sections once their node geometry is measurable.
   useEffect(() => {
+    if (historyPreviewActive) return;
     if (!groups.some((group) => !group.bounds)) return;
     const frames = new Map(renderedGroups.map((group) => [group.id, {
       x: group.x,
@@ -3723,7 +6706,7 @@ function App(): ReactElement {
       return { ...group, bounds };
     });
     if (changed) commitCanvasChange({ groups: nextGroups });
-  }, [commitCanvasChange, groups, renderedGroups]);
+  }, [commitCanvasChange, groups, historyPreviewActive, renderedGroups]);
 
   const groupSelection = useCallback(() => {
     const ids = [...new Set(selectedCanvasNodes.map((node) => node.id))];
@@ -3766,8 +6749,8 @@ function App(): ReactElement {
 
   const ungroupSelection = useCallback(() => {
     const selectedIds = new Set(selectedCanvasNodes.map((node) => node.id));
-    const targetGroupIds = selectedGroupId
-      ? [selectedGroupId]
+    const targetGroupIds = selectedGroupIds.length
+      ? selectedGroupIds
       : groups
         .filter((group) => group.nodeIds.some((id) => selectedIds.has(id)))
         .filter((group) => group.nodeIds.every((id) => selectedIds.has(id)))
@@ -3776,7 +6759,7 @@ function App(): ReactElement {
     commitCanvasChange({ groups: ungroupGroups(targetGroupIds, groups) });
     setSelectedGroupId(null);
     setStatus(t("canvas.ungrouped"));
-  }, [commitCanvasChange, groups, selectedCanvasNodes, selectedGroupId, setStatus, t]);
+  }, [commitCanvasChange, groups, selectedCanvasNodes, selectedGroupIds, setStatus, t]);
 
   const createSectionInBounds = useCallback((bounds: CanvasBox) => {
     const state = useScatterStore.getState();
@@ -3846,52 +6829,12 @@ function App(): ReactElement {
     setRenamingGroupId(null);
   }, [commitCanvasChange, groups]);
 
-  const alignSelection = useCallback(
-    (mode: AlignMode) => {
-      const ids = selectedCanvasNodes.map((node) => node.id);
-      const patch = alignSelectedNodes(nodes, ids, mode, boundsOfNode);
-      if (!patch.length) return;
-      commitCanvasChange({ nodes: applyPositionPatch(nodes, patch) });
-    },
-    [boundsOfNode, commitCanvasChange, nodes, selectedCanvasNodes]
-  );
-
-  // Whether the current selection includes a direct member of any group with
-  // an active Auto Layout: such nodes' positions are governed by the group
-  // layout, so a manual distribute would be overwritten by the next re-flow.
-  const selectionHasLayoutGroupNode = useMemo(() => {
-    const ids = new Set(selectedCanvasNodes.map((n) => n.id));
-    return groups.some((g) => g.layout && g.nodeIds.some((id) => ids.has(id)));
-  }, [groups, selectedCanvasNodes]);
-
-  // Recommended one-click layout action for the current selection, from the
-  // domain pure helper; drives the trigger icon/label of the bar dropdown.
-  const recommendedLayoutAction = useMemo<"tidy" | "distribute-horizontal" | "distribute-vertical" | null>(() => {
-    const ids = selectedCanvasNodes.map((n) => n.id);
-    if (ids.length < 2) return null;
-    if (selectionHasLayoutGroupNode) return "tidy";
-    return recommendSelectionLayoutAction(nodes, ids, boundsOfNode);
-  }, [nodes, selectedCanvasNodes, boundsOfNode, selectionHasLayoutGroupNode]);
-
-  const recommendIconByAction = {
-    tidy: "tidy-up",
-    "distribute-horizontal": "distribute-horizontal-menu",
-    "distribute-vertical": "distribute-vertical-menu"
-  } as const;
-  const recommendIcon = recommendIconByAction[recommendedLayoutAction ?? "tidy"];
-  const recommendLabel =
-    recommendedLayoutAction === "distribute-horizontal"
-      ? t("canvas.distributeHorizontal")
-      : recommendedLayoutAction === "distribute-vertical"
-        ? t("canvas.distributeVertical")
-        : t("canvas.tidyUp");
-  const arrangementMenuLabel = `${t("canvas.openArrangementMenu")} · ${t("canvas.recommendedAction", { action: recommendLabel })}`;
-
   // Auto Layout controls: the innermost group that has a layout and contains
   // every currently selected node. The Coze component now consumes the repo's
   // own CanvasGroupLayout directly; onChange merges the patch into the
   // persisted layout (preserving childOrder) and re-flows in one commit.
   const activeLayoutGroup = useMemo(() => {
+    if (selectedGroupId) return groups.find((group) => group.id === selectedGroupId && group.layout) ?? null;
     const ids = new Set(selectedCanvasNodes.map((n) => n.id));
     if (!ids.size) return null;
     const candidates = groups.filter(
@@ -3899,13 +6842,14 @@ function App(): ReactElement {
     );
     candidates.sort((a, b) => a.nodeIds.length - b.nodeIds.length);
     return candidates[0] ?? null;
-  }, [groups, selectedCanvasNodes]);
+  }, [groups, selectedCanvasNodes, selectedGroupId]);
 
   const updateActiveGroupLayout = useCallback(
-    (patch: Partial<CanvasGroupLayout>) => {
-      const layout = activeLayoutGroup?.layout;
-      if (!activeLayoutGroup || !layout) return;
-      const g = activeLayoutGroup;
+    (patch: Partial<CanvasGroupLayout>, groupId?: string) => {
+      const target = groupId ? groups.find((group) => group.id === groupId) : activeLayoutGroup;
+      const layout = target?.layout;
+      if (!target || !layout) return;
+      const g = target;
       const old = layout;
       // Capture the frame BEFORE the layout change so the outer top-left stays
       // fixed while changed padding shifts content (frame is derived live, so
@@ -3916,9 +6860,8 @@ function App(): ReactElement {
           ? {
               ...item,
               layout: {
-                axis: patch.axis ?? old.axis,
-                gap: patch.gap ?? old.gap,
-                alignment: patch.alignment ?? old.alignment,
+                ...old,
+                ...patch,
                 padding: { ...old.padding, ...(patch.padding ?? {}) },
                 childOrder: [...old.childOrder]
               }
@@ -3932,28 +6875,15 @@ function App(): ReactElement {
     [activeLayoutGroup, applyPositionPatch, applyGroupLayoutPositions, commitCanvasChange, groups, nodes]
   );
 
-  const distributeSelection = useCallback(
-    (axis: DistributeAxis) => {
-      const ids = selectedCanvasNodes.map((node) => node.id);
-      const patch = distributeSelectedNodes(nodes, ids, axis, boundsOfNode);
-      if (!patch.length) return;
-      commitCanvasChange({ nodes: applyPositionPatch(nodes, patch) });
-    },
-    [boundsOfNode, commitCanvasChange, nodes, selectedCanvasNodes]
-  );
-
-  const tidySelection = useCallback(() => {
-    const ids = selectedCanvasNodes.map((node) => node.id);
-    const patch = tidyUpNodes(nodes, ids, boundsOfNode);
-    if (!patch.length) return;
-    commitCanvasChange({ nodes: applyPositionPatch(nodes, patch) });
-  }, [boundsOfNode, commitCanvasChange, nodes, selectedCanvasNodes]);
-
-  const toggleAutoLayout = useCallback(() => {
+  const toggleAutoLayout = useCallback((groupId?: string) => {
     const selectedIds = new Set(selectedCanvasNodes.map((node) => node.id));
-    const owning = groups.filter((group) => group.nodeIds.some((id) => selectedIds.has(id)));
-    if (owning.length !== 1) return;
-    const target = owning[0];
+    const target = groupId
+      ? groups.find((group) => group.id === groupId)
+      : (() => {
+          const owning = groups.filter((group) => group.nodeIds.some((id) => selectedIds.has(id)));
+          return owning.length === 1 ? owning[0] : undefined;
+        })();
+    if (!target) return;
     const turningOn = !target.layout;
 
     let nextGroups: CanvasGroup[];
@@ -3987,13 +6917,83 @@ function App(): ReactElement {
     setStatus(turningOn ? t("canvas.autoLayoutOn") : t("canvas.autoLayoutOff"));
   }, [boundsOfNode, commitCanvasChange, groups, nodes, selectedCanvasNodes, setStatus, t]);
 
+  const resizeGroupFrame = useCallback((groupId: string, width: number, height: number, dimension?: "width" | "height") => {
+    const frame = renderedGroups.find((group) => group.id === groupId);
+    if (!frame) return;
+    const nextWidth = Math.min(10000, Math.max(80, Math.round(Number.isFinite(width) ? width : frame.width)));
+    const nextHeight = Math.min(10000, Math.max(60, Math.round(Number.isFinite(height) ? height : frame.height)));
+    commitCanvasChange({ groups: groups.map((group) => group.id === groupId ? {
+      ...group,
+      bounds: { x: frame.x, y: frame.y, width: nextWidth, height: nextHeight },
+      ...(group.layout && dimension ? {
+        layout: { ...group.layout, [dimension === "width" ? "widthSizing" : "heightSizing"]: "fixed" as const }
+      } : {})
+    } : group) });
+  }, [commitCanvasChange, groups, renderedGroups]);
+
+  const setGroupSizing = useCallback((groupId: string, dimension: "width" | "height", mode: "fixed" | "hug") => {
+    const group = groups.find((item) => item.id === groupId);
+    const frame = renderedGroups.find((item) => item.id === groupId);
+    if (!group?.layout || !frame) return;
+    const bounds = group.bounds ?? { x: frame.x, y: frame.y, width: frame.width, height: frame.height };
+    commitCanvasChange({ groups: groups.map((item) => item.id === groupId ? {
+      ...item,
+      bounds: {
+        ...bounds,
+        ...(dimension === "width" ? { width: frame.width } : { height: frame.height })
+      },
+      layout: { ...item.layout!, [dimension === "width" ? "widthSizing" : "heightSizing"]: mode }
+    } : item) });
+  }, [commitCanvasChange, groups, renderedGroups]);
+
+  const updateGroupAppearance = useCallback((groupId: string, patch: Partial<CanvasGroupAppearance>) => {
+    const current = groups.find((group) => group.id === groupId);
+    if (!current) return;
+    const appearance: CanvasGroupAppearance = {
+      opacity: current.appearance?.opacity ?? 100,
+      radius: current.appearance?.radius ?? 16,
+      cornerRadii: {
+        topLeft: current.appearance?.cornerRadii?.topLeft ?? current.appearance?.radius ?? 16,
+        topRight: current.appearance?.cornerRadii?.topRight ?? current.appearance?.radius ?? 16,
+        bottomRight: current.appearance?.cornerRadii?.bottomRight ?? current.appearance?.radius ?? 16,
+        bottomLeft: current.appearance?.cornerRadii?.bottomLeft ?? current.appearance?.radius ?? 16
+      },
+      fill: current.appearance?.fill ?? "#d9d9d9",
+      fillOpacity: current.appearance?.fillOpacity ?? 8,
+      fillVisible: current.appearance?.fillVisible ?? true,
+      stroke: current.appearance?.stroke ?? "#818181",
+      strokeWidth: current.appearance?.strokeWidth ?? 1,
+      strokeVisible: current.appearance?.strokeVisible ?? true,
+      clipContent: current.appearance?.clipContent ?? false,
+      ...patch
+    };
+    appearance.opacity = Math.min(100, Math.max(0, appearance.opacity));
+    appearance.radius = Math.min(120, Math.max(0, appearance.radius));
+    appearance.fillOpacity = Math.min(100, Math.max(0, appearance.fillOpacity));
+    appearance.strokeWidth = Math.min(12, Math.max(0, appearance.strokeWidth));
+    appearance.cornerRadii = {
+      topLeft: Math.min(120, Math.max(0, appearance.cornerRadii?.topLeft ?? appearance.radius)),
+      topRight: Math.min(120, Math.max(0, appearance.cornerRadii?.topRight ?? appearance.radius)),
+      bottomRight: Math.min(120, Math.max(0, appearance.cornerRadii?.bottomRight ?? appearance.radius)),
+      bottomLeft: Math.min(120, Math.max(0, appearance.cornerRadii?.bottomLeft ?? appearance.radius))
+    };
+    if (!/^#[0-9a-f]{6}$/i.test(appearance.fill)) appearance.fill = current.appearance?.fill || "#d9d9d9";
+    if (!/^#[0-9a-f]{6}$/i.test(appearance.stroke)) appearance.stroke = current.appearance?.stroke || "#818181";
+    commitCanvasChange({ groups: groups.map((group) => group.id === groupId ? { ...group, appearance } : group) });
+  }, [commitCanvasChange, groups]);
+
   const deleteSelectedNodes = useCallback(() => {
     const removedIds = new Set(nodes.filter((node) => node.selected).map((node) => node.id));
     if (!removedIds.size) return;
+    const removedNodes = nodes.filter((node) => removedIds.has(node.id));
     const nextNodes0 = nodes.filter((node) => !removedIds.has(node.id));
     const nextEdges = edgesForExistingNodes(edges, nextNodes0);
     const nextNodes = normalizeReferenceNodes(nextNodes0, nextEdges);
     const nextGroups = pruneGroupsAfterNodeRemoval([...removedIds], groups);
+    setModelLibrary((current) => {
+      const next = pruneSavedMediaForRemovedAttachments(current, removedNodes.flatMap((node) => node.data.attachments), nextNodes0);
+      return next.length === current.length ? current : next;
+    });
     clearConnectionHoverTarget();
     commitCanvasChange({
       nodes: nextNodes,
@@ -4004,7 +7004,7 @@ function App(): ReactElement {
     if (selectedNodeId && removedIds.has(selectedNodeId)) {
       setSelectedNodeId(null);
     }
-  }, [clearConnectionHoverTarget, commitCanvasChange, edges, groups, nodes, normalizeReferenceNodes, selectedNodeId, setSelectedNodeId]);
+  }, [clearConnectionHoverTarget, commitCanvasChange, edges, groups, nodes, normalizeReferenceNodes, selectedNodeId, setModelLibrary, setSelectedNodeId]);
 
   const updateReferenceAlias = useCallback(
     (nodeId: string, mediaNodeId: string, alias: string) => {
@@ -4061,10 +7061,8 @@ function App(): ReactElement {
       if (!record) return;
       const depthOutputIds = depthOutputVideoIds(nodes, edges);
       const mediaNode = nodes.find((node) => node.id === mediaNodeId);
-      const isProtectedTargetVideo = mediaNode?.data.nodeKind === "video-reference"
-        && !depthOutputIds.has(mediaNodeId)
-        && targetAnalysisVideoIds(nodes, edges).has(mediaNodeId);
-      const result = updateTaskReferenceRole(assignments, taskNode.data.body ?? "", mediaNodeId, analysisOnly || isProtectedTargetVideo, depthOutputIds.has(mediaNodeId));
+      const isProtectedTargetMedia = Boolean(mediaNode && isTargetMediaNode(mediaNode, nodes, edges) && !depthOutputIds.has(mediaNodeId));
+      const result = updateTaskReferenceRole(assignments, taskNode.data.body ?? "", mediaNodeId, analysisOnly || isProtectedTargetMedia, depthOutputIds.has(mediaNodeId));
       if (result.assignments === assignments && result.body === undefined) return;
       commitCanvasChange({
         nodes: nodes.map((node) =>
@@ -4111,6 +7109,37 @@ function App(): ReactElement {
     [commitCanvasChange, nodes]
   );
 
+  const reorderReferences = useCallback(
+    (nodeId: string, requestedMediaIds: string[]) => {
+      const taskNode = nodes.find((node) => node.id === nodeId);
+      if (!taskNode) return;
+      const assignments = taskNode.data.referenceAssignments ?? {};
+      const incomingMediaIds = edges
+        .filter((edge) => edge.target === nodeId && !edge.targetHandle)
+        .map((edge, index) => ({
+          id: edge.source,
+          index,
+          node: nodes.find((node) => node.id === edge.source)
+        }))
+        .filter((item) => isMediaNode(item.node) && (mediaKindOf(item.node) === "image" || mediaKindOf(item.node) === "video"))
+        .sort((a, b) => (assignments[a.id]?.order ?? a.index) - (assignments[b.id]?.order ?? b.index))
+        .map((item) => item.id);
+      const incomingSet = new Set(incomingMediaIds);
+      const ordered = requestedMediaIds.filter((id, index) => incomingSet.has(id) && requestedMediaIds.indexOf(id) === index);
+      for (const id of incomingMediaIds) if (!ordered.includes(id)) ordered.push(id);
+      const nextAssignments = { ...assignments };
+      ordered.forEach((id, index) => {
+        nextAssignments[id] = { ...nextAssignments[id], order: index + 1 };
+      });
+      commitCanvasChange({
+        nodes: nodes.map((node) => node.id === nodeId
+          ? { ...node, data: { ...node.data, referenceAssignments: nextAssignments } }
+          : node)
+      });
+    },
+    [commitCanvasChange, edges, nodes]
+  );
+
   const unlinkReference = useCallback(
     (nodeId: string, mediaNodeId: string) => {
       const nextEdges = edges.filter((edge) => !(edge.source === mediaNodeId && edge.target === nodeId && !edge.targetHandle));
@@ -4130,32 +7159,52 @@ function App(): ReactElement {
       beginNodeEdit: beginHistoryTransaction,
       commitNodeEdit: commitHistoryTransaction,
       chooseFilesForNode,
+      chooseViggleMaterialsForNode,
+      addViggleMaterialsForNode,
       addFilesToNode,
       replaceFilesForNode,
+      openMediaPickerForNode,
       removeAttachment,
+      setVideoAudioEnabled,
       createConnectedNode,
+      createVideoInputForFrameExtraction,
+      createVideoInputForVideoProcessing,
+      createMediaInputForFirstFrameReplace,
       duplicateNode,
       deleteNode,
       runNode,
       runPromptNode,
+      runModelCallNode,
       runReplicationNode,
       runDepthConversion,
+      runVideoFrameExtraction,
+      runAudioExtraction,
+      runVideoProcessing,
+      runVideoFirstFrameReplace,
       runPixverseGeneration,
       runViggleRemake,
+      runViggleImageGeneration,
+      stopViggleImageGeneration,
+      runViggleSwapDemo,
+      runViggleSwapDemo2,
+      stopViggleSwapDemo,
+      restoreAndRetryGeneration,
       openNodeDetail: (nodeId: string) => { setSelectedNodeId(nodeId); setDrawer("node"); },
+      openTimelineEditor: (nodeId: string) => { beginHistoryTransaction(); setTimelineEditorNodeId(nodeId); },
       openVigglePresets: (nodeId: string) => { setPresetsNodeId(nodeId); setPresetsOpen(true); },
       updateReferenceAlias,
       updateReferencePurpose,
       updateReferenceRole,
       moveReference,
+      reorderReferences,
       unlinkReference
     });
-  }, [addFilesToNode, beginHistoryTransaction, chooseFilesForNode, commitHistoryTransaction, createConnectedNode, deleteNode, duplicateNode, moveReference, removeAttachment, replaceFilesForNode, runDepthConversion, runNode, runPromptNode, runReplicationNode, runPixverseGeneration, runViggleRemake, setDrawer, setSelectedNodeId, unlinkReference, updateNodeData, updateReferenceAlias, updateReferencePurpose, updateReferenceRole, updateReplicationScope]);
+  }, [addFilesToNode, addViggleMaterialsForNode, beginHistoryTransaction, chooseFilesForNode, chooseViggleMaterialsForNode, commitHistoryTransaction, createConnectedNode, createMediaInputForFirstFrameReplace, createVideoInputForFrameExtraction, createVideoInputForVideoProcessing, deleteNode, duplicateNode, moveReference, openMediaPickerForNode, reorderReferences, removeAttachment, replaceFilesForNode, restoreAndRetryGeneration, runDepthConversion, runVideoFrameExtraction, runAudioExtraction, runVideoProcessing, runVideoFirstFrameReplace, runNode, runPromptNode, runModelCallNode, runReplicationNode, runPixverseGeneration, runViggleRemake, runViggleImageGeneration, stopViggleImageGeneration, runViggleSwapDemo, runViggleSwapDemo2, stopViggleSwapDemo, setDrawer, setSelectedNodeId, setVideoAudioEnabled, unlinkReference, updateNodeData, updateReferenceAlias, updateReferencePurpose, updateReferenceRole, updateReplicationScope]);
 
   const onNodesChange = useCallback(
     (changes: NodeChange<ScatterNode>[]) => {
-      const next = applyNodeChanges(changes as NodeChange[], nodes as Node<ScatterNodeData>[]) as Node<ScatterNodeData>[];
-      const nextNodes = next.map((node) => ({ ...node, type: "task" as const })) as ScatterNode[];
+      if (historyPreviewActive) return;
+      const nextNodes = applyNodeChanges(changes as NodeChange[], nodes as Node<ScatterNodeData>[]) as ScatterNode[];
       const hasStructuralChange = changes.some((change) => change.type === "add" || change.type === "remove" || change.type === "replace");
       const hasPositionChange = changes.some((change) => change.type === "position");
       const hasDraggingPosition = changes.some((change) => change.type === "position" && change.dragging);
@@ -4215,11 +7264,12 @@ function App(): ReactElement {
         replaceCanvasLive({ nodes: nextNodes });
       }
     },
-    [beginHistoryTransaction, clearConnectionHoverTarget, commitCanvasChange, commitHistoryTransaction, edges, nodes, replaceCanvasLive, setSelectedNodeId]
+    [beginHistoryTransaction, clearConnectionHoverTarget, commitCanvasChange, commitHistoryTransaction, edges, historyPreviewActive, nodes, replaceCanvasLive, setSelectedNodeId]
   );
 
   const onEdgesChange = useCallback(
     (changes: EdgeChange<ScatterEdge>[]) => {
+      if (historyPreviewActive) return;
       const next = applyEdgeChanges(changes as EdgeChange[], edges as Edge[]);
       const nextEdges = next.map((edge) => ({
         id: edge.id,
@@ -4251,7 +7301,7 @@ function App(): ReactElement {
         replaceCanvasLive({ edges: nextEdges });
       }
     },
-    [commitCanvasChange, edges, nodes, normalizeReferenceNodes, replaceCanvasLive, shiftSelectionActive, setSelectedEdgeIds]
+    [commitCanvasChange, edges, historyPreviewActive, nodes, normalizeReferenceNodes, replaceCanvasLive, shiftSelectionActive, setSelectedEdgeIds]
   );
 
   const commitExistingConnection = useCallback(
@@ -4269,7 +7319,7 @@ function App(): ReactElement {
         && (sourceNode?.data.nodeKind === "replication-analysis"
           || sourceNode?.data.nodeKind === "replication-section"
           || sourceNode?.data.nodeKind === "replication-comparison");
-      const promptFeedsGeneration = targetNode?.data.nodeKind === "pixverse-generation"
+      const promptFeedsGeneration = isPixverseGenerationKind(targetNode?.data.nodeKind)
         && sourceNode?.data.nodeKind === "generic-prompt";
       const contextSourceMode = sourceNode?.data.replicationMode
         || (sourceNode ? inferReplicationMode(sourceNode, normalizedNodes, nextEdges) : undefined);
@@ -4312,9 +7362,79 @@ function App(): ReactElement {
 
   const isValidConnection = useCallback(
     (connection: Edge | Connection) => {
-      return isConnectionAllowed({ source: connection.source, sourceHandle: connection.sourceHandle || undefined, target: connection.target, targetHandle: connection.targetHandle || undefined }, edges, nodes);
+      const validationEdges = reconnectingEdgeIdRef.current
+        ? edges.filter((edge) => edge.id !== reconnectingEdgeIdRef.current)
+        : edges;
+      return isConnectionAllowed({ source: connection.source, sourceHandle: connection.sourceHandle || undefined, target: connection.target, targetHandle: connection.targetHandle || undefined }, validationEdges, nodes);
     },
     [edges, nodes]
+  );
+
+  const handleReconnectStart = useCallback(
+    (_event: ReactMouseEvent, edge: Edge, _handleType: HandleType): void => {
+      reconnectingEdgeIdRef.current = edge.id;
+      reconnectSucceededRef.current = false;
+      connectionStartRef.current = null;
+      clearConnectionHoverTarget();
+      setIsConnecting(true);
+    },
+    [clearConnectionHoverTarget]
+  );
+
+  const handleReconnect = useCallback<OnReconnect<Edge>>(
+    (oldEdge, newConnection) => {
+      const remainingEdges = edges.filter((edge) => edge.id !== oldEdge.id);
+      const connection = {
+        source: newConnection.source,
+        sourceHandle: newConnection.sourceHandle || undefined,
+        target: newConnection.target,
+        targetHandle: newConnection.targetHandle || undefined
+      };
+      if (!isConnectionAllowed(connection, remainingEdges, nodes)) return;
+      const nextEdges = edges.map((edge) => edge.id === oldEdge.id
+        ? { id: edge.id, ...connection }
+        : edge);
+      commitCanvasChange({ nodes: normalizeReferenceNodes(nodes, nextEdges), edges: nextEdges });
+      reconnectSucceededRef.current = true;
+    },
+    [commitCanvasChange, edges, nodes, normalizeReferenceNodes]
+  );
+
+  const handleReconnectEnd = useCallback(
+    (event: MouseEvent | TouchEvent, edge: Edge, fixedHandleType: HandleType, _connectionState: FinalConnectionState): void => {
+      setIsConnecting(false);
+      const succeeded = reconnectSucceededRef.current;
+      reconnectSucceededRef.current = false;
+      reconnectingEdgeIdRef.current = null;
+      connectionStartRef.current = null;
+      connectionSucceededRef.current = false;
+      clearConnectionHoverTarget();
+      if (succeeded) return;
+
+      const clientPosition = eventClientPosition(event);
+      const nearbyNodeId = nodeIdNearConnectionEvent(event);
+      if (!nearbyNodeId) {
+        const nextEdges = edges.filter((item) => item.id !== edge.id);
+        if (nextEdges.length === edges.length) return;
+        commitCanvasChange({ nodes: normalizeReferenceNodes(nodes, nextEdges), edges: nextEdges });
+        setSelectedEdgeIds((current) => current.filter((id) => id !== edge.id));
+        return;
+      }
+      if (!clientPosition) return;
+
+      const movedHandleType = fixedHandleType === "source" ? "target" : "source";
+      const remainingEdges = edges.filter((item) => item.id !== edge.id);
+      const connection = nearestHandleIdsOnNode(nearbyNodeId, movedHandleType, clientPosition)
+        .map((handleId) => movedHandleType === "source"
+          ? { source: nearbyNodeId, sourceHandle: handleId, target: edge.target, targetHandle: edge.targetHandle || undefined }
+          : { source: edge.source, sourceHandle: edge.sourceHandle || undefined, target: nearbyNodeId, targetHandle: handleId })
+        .find((candidate) => isConnectionAllowed(candidate, remainingEdges, nodes));
+      if (!connection) return;
+
+      const nextEdges = edges.map((item) => item.id === edge.id ? { id: item.id, ...connection } : item);
+      commitCanvasChange({ nodes: normalizeReferenceNodes(nodes, nextEdges), edges: nextEdges });
+    },
+    [clearConnectionHoverTarget, commitCanvasChange, edges, nodes, normalizeReferenceNodes, setSelectedEdgeIds]
   );
 
   const onConnect = useCallback(
@@ -4329,6 +7449,10 @@ function App(): ReactElement {
   const handleConnectStart = useCallback<OnConnectStart>(
     (_event, params) => {
       setIsConnecting(true);
+      if (reconnectingEdgeIdRef.current) {
+        connectionStartRef.current = null;
+        return;
+      }
       connectionSucceededRef.current = false;
       clearConnectionHoverTarget();
 
@@ -4339,7 +7463,15 @@ function App(): ReactElement {
 
       const hasExistingParent = params.handleType === "target" && edges.some((edge) => edge.target === params.nodeId);
       const hasExistingHandleParent = params.handleType === "target" && Boolean(params.handleId) && edges.some((edge) => edge.target === params.nodeId && edge.targetHandle === params.handleId);
-      if ((hasExistingParent && !params.handleId) || hasExistingHandleParent) {
+      const startNode = nodes.find((node) => node.id === params.nodeId);
+      const acceptsMultipleInputs = startNode?.data.nodeKind === "model-call"
+        || isPixverseGenerationKind(startNode?.data.nodeKind)
+        || startNode?.data.nodeKind === "viggle-remake"
+        || startNode?.data.nodeKind === "replication-comparison"
+        || startNode?.data.nodeKind === "video-first-frame-replace"
+        || startNode?.data.nodeKind === "viggle-image-generation"
+        || startNode?.data.nodeKind === "multitrack-editor";
+      if ((hasExistingParent && !params.handleId && !acceptsMultipleInputs) || hasExistingHandleParent) {
         connectionStartRef.current = null;
         return;
       }
@@ -4358,6 +7490,12 @@ function App(): ReactElement {
   const handleConnectEnd = useCallback<OnConnectEnd>(
     (event, connectionState) => {
       setIsConnecting(false);
+      if (reconnectingEdgeIdRef.current) {
+        connectionStartRef.current = null;
+        connectionSucceededRef.current = false;
+        clearConnectionHoverTarget();
+        return;
+      }
 
       const connectionStart = connectionStartRef.current;
       const connectedSuccessfully = connectionSucceededRef.current || connectionState.isValid === true;
@@ -4395,27 +7533,16 @@ function App(): ReactElement {
       if (!sourceNode) return;
 
       const nodePosition = findConnectionDropPosition(flowPosition, connectionStart.handleType, sourceNode, nodes);
-      const newNode = {
-        ...emptyNode(nodePosition, nodes, t),
-        selected: true
-      };
-      const newEdge =
-        connectionStart.handleType === "source"
-          ? { id: nanoid(), source: sourceNode.id, sourceHandle: connectionStart.handleId, target: newNode.id }
-          : { id: nanoid(), source: newNode.id, target: sourceNode.id, targetHandle: connectionStart.handleId };
-
-      const nextEdges = [...edges, newEdge];
-      const nextNodes = normalizeReferenceNodes(
-        [...nodes.map((node) => ({ ...node, selected: false })), newNode],
-        nextEdges
-      );
-      commitCanvasChange({
-        nodes: nextNodes,
-        edges: nextEdges
+      const leftLimit = Math.max(12, canvasRect.width - 292);
+      const topLimit = Math.max(12, canvasRect.height - 480);
+      setConnectionNodePicker({
+        start: connectionStart,
+        flowPosition: nodePosition,
+        left: Math.max(12, Math.min(clientPosition.x - canvasRect.left + 12, leftLimit)),
+        top: Math.max(12, Math.min(clientPosition.y - canvasRect.top + 12, topLimit))
       });
-      setSelectedNodeId(newNode.id);
     },
-    [clearConnectionHoverTarget, commitCanvasChange, commitExistingConnection, edges, isCanvasView, nodes, normalizeReferenceNodes, project, setSelectedNodeId, t]
+    [clearConnectionHoverTarget, commitExistingConnection, isCanvasView, nodes, project]
   );
 
   const handleNodeDragStart = useCallback<OnNodeDrag<Node>>(
@@ -4705,9 +7832,9 @@ function App(): ReactElement {
         nodeDragHistoryOpenRef.current = false;
         nodeDragActiveRef.current = false;
         optionDuplicateSettledSourceRef.current = optionDuplicateDrag.sourceId;
-        replaceCanvasLive({ nodes: optionDuplicatePreviewNodes(optionDuplicateDrag, optionDuplicateDrag.lastPosition) });
+        const duplicateNodes = optionDuplicatePreviewNodes(optionDuplicateDrag, optionDuplicateDrag.lastPosition);
+        replaceCanvasLive({ nodes: duplicateNodes });
         setSelectedNodeId(optionDuplicateDrag.duplicateId);
-        flushNodeCollisionRepair([optionDuplicateDrag.duplicateId]);
         syncMovedNodesToSections([optionDuplicateDrag.duplicateId]);
         commitHistoryTransaction();
         window.setTimeout(() => {
@@ -4722,18 +7849,14 @@ function App(): ReactElement {
         nodeDragActiveRef.current = false;
         const selectedIds = useScatterStore.getState().nodes.filter((node) => node.selected).map((node) => node.id);
         const priorityIds = [...selectedIds, draggedNode.id];
-        if (!nodeDragHistoryOpenRef.current) {
-          flushNodeCollisionRepair(priorityIds);
-          return;
-        }
+        if (!nodeDragHistoryOpenRef.current) return;
         reflowAutoLayoutAfterDrag();
-        flushNodeCollisionRepair(priorityIds);
         syncMovedNodesToSections(priorityIds);
         commitHistoryTransaction();
         nodeDragHistoryOpenRef.current = false;
       }, 0);
     },
-    [cancelHistoryTransaction, commitHistoryTransaction, flushNodeCollisionRepair, reflowAutoLayoutAfterDrag, replaceCanvasLive, setSelectedNodeId, syncMovedNodesToSections]
+    [cancelHistoryTransaction, commitHistoryTransaction, reflowAutoLayoutAfterDrag, replaceCanvasLive, setSelectedNodeId, syncMovedNodesToSections]
   );
 
   const selectCanvasNode = useCallback(
@@ -4758,10 +7881,53 @@ function App(): ReactElement {
     setHoveredEdgeId(null);
   }, [selectCanvasNode]);
 
-  const handleSelectionEnd = useCallback(() => {
+  const handleSelectionStart = useCallback((event: ReactMouseEvent) => {
+    selectionStartRef.current = { x: event.clientX, y: event.clientY };
+  }, []);
+
+  const handleSelectionEnd = useCallback((event: ReactMouseEvent) => {
+    const start = selectionStartRef.current;
+    selectionStartRef.current = null;
     const selectedNode = flowInstanceRef.current?.getNodes().find((node) => node.selected);
     selectCanvasNode(selectedNode?.id ?? null);
-  }, [selectCanvasNode]);
+    if (!start || historyPreviewActive || shiftSelectionActive) return;
+
+    const selection = {
+      left: Math.min(start.x, event.clientX),
+      right: Math.max(start.x, event.clientX),
+      top: Math.min(start.y, event.clientY),
+      bottom: Math.max(start.y, event.clientY)
+    };
+    const intersectedEdgeIds = new Set<string>();
+    const edgeElements = document.querySelectorAll<SVGGElement>(".react-flow__edge[data-id]");
+    edgeElements.forEach((edgeElement) => {
+      const edgeId = edgeElement.dataset.id;
+      const path = edgeElement.querySelector<SVGPathElement>("path.react-flow__edge-path");
+      if (!edgeId || !path) return;
+      try {
+        const matrix = path.getScreenCTM();
+        const length = path.getTotalLength();
+        if (!matrix || !Number.isFinite(length) || length <= 0) return;
+        const screenScale = Math.max(0.01, Math.hypot(matrix.a, matrix.b));
+        const step = Math.max(0.5, 5 / screenScale);
+        for (let distance = 0; distance <= length; distance += step) {
+          const point = path.getPointAtLength(distance);
+          const screenX = matrix.a * point.x + matrix.c * point.y + matrix.e;
+          const screenY = matrix.b * point.x + matrix.d * point.y + matrix.f;
+          if (screenX >= selection.left && screenX <= selection.right && screenY >= selection.top && screenY <= selection.bottom) {
+            intersectedEdgeIds.add(edgeId);
+            break;
+          }
+        }
+      } catch {
+        // Ignore SVG paths that are detached while the canvas is updating.
+      }
+    });
+    const flowSelectedEdgeIds = flowInstanceRef.current?.getEdges()
+      .filter((edge) => edge.selected)
+      .map((edge) => edge.id) ?? [];
+    setSelectedEdgeIds([...new Set([...flowSelectedEdgeIds, ...intersectedEdgeIds])]);
+  }, [historyPreviewActive, selectCanvasNode, shiftSelectionActive]);
 
   const handleNodeMouseEnter = useCallback(
     (_event: React.MouseEvent, node: Node) => {
@@ -4795,12 +7961,180 @@ function App(): ReactElement {
     [clearConnectionHoverTarget]
   );
 
+  const insertPastedMediaNodes = useCallback((attachments: Attachment[], dropScreenPosition?: FlowPosition): void => {
+    if (!project || !isCanvasView) return;
+    const mediaAttachments = attachments.filter((attachment) => attachment.kind === "image" || attachment.kind === "video" || attachment.kind === "audio");
+    if (!mediaAttachments.length) return;
+
+    const currentNodes = useScatterStore.getState().nodes;
+    const canvasRect = canvasShellRef.current?.getBoundingClientRect();
+    const mouse = dropScreenPosition ?? latestMouseRef.current;
+    const mouseInsideCanvas = Boolean(canvasRect
+      && mouse.x >= canvasRect.left && mouse.x <= canvasRect.right
+      && mouse.y >= canvasRect.top && mouse.y <= canvasRect.bottom);
+    const anchor = mouseInsideCanvas
+      ? flowInstanceRef.current?.screenToFlowPosition(mouse)
+      : undefined;
+    const basePosition = anchor
+      ? { x: anchor.x - TASK_NODE_WIDTH / 2, y: anchor.y - TASK_NODE_HEIGHT / 2 }
+      : getVisibleCanvasCenterPosition();
+
+    const pastedNodes: ScatterNode[] = [];
+    for (const [index, attachment] of mediaAttachments.entries()) {
+      const kind: WorkflowNodeKind = attachment.kind === "image" ? "image-reference" : attachment.kind === "video" ? "video-reference" : "audio-reference";
+      const preferred = {
+        x: basePosition.x + index * (TASK_NODE_WIDTH + TASK_NODE_HORIZONTAL_GAP),
+        y: basePosition.y
+      };
+      const position = dropScreenPosition
+        ? roundPosition(preferred)
+        : findOpenPositionNear(preferred, [...currentNodes, ...pastedNodes]);
+      const node = createWorkflowNode(kind, position, attachment.originalName || t(kind === "image-reference" ? "workflow.imageNode" : kind === "video-reference" ? "workflow.videoNode" : "workflow.audioNode"));
+      node.data.attachments = [{ ...attachment }];
+      if (attachment.kind === "audio") node.data.mediaKind = "audio";
+      node.selected = true;
+      pastedNodes.push(node);
+    }
+
+    commitCanvasChange({
+      nodes: [...currentNodes.map((node) => ({ ...node, selected: false })), ...pastedNodes]
+    });
+    setSelectedNodeId(pastedNodes[pastedNodes.length - 1]?.id ?? null);
+    setSelectedEdgeIds([]);
+    setSelectedGroupId(null);
+  }, [commitCanvasChange, getVisibleCanvasCenterPosition, isCanvasView, project, setSelectedNodeId, t]);
+
+  const pasteCopiedNodes = useCallback(async (): Promise<boolean> => {
+    const clipboard = canvasNodesClipboardRef.current;
+    if (!project || !isCanvasView || !clipboard || (!clipboard.nodes.length && !clipboard.groups.length)) return false;
+
+    const currentNodes = useScatterStore.getState().nodes;
+    const pastedEdgesBase = useScatterStore.getState().edges;
+    let copiedAttachments = new Map<string, Attachment[]>();
+    if (clipboard.projectPath !== project.path) {
+      try {
+        const entries = await Promise.all(clipboard.nodes.map(async (node) => [
+          node.id,
+          await window.scatter.copyAttachmentsToProject(project.path, node.data.attachments)
+        ] as const));
+        copiedAttachments = new Map(entries);
+      } catch (error) {
+        setStatus(error instanceof Error ? error.message : t("status.addAttachmentFailed"));
+        return false;
+      }
+    }
+    const idMap = new Map(clipboard.nodes.map((node) => [node.id, nanoid()]));
+    const scopeIds = new Set(clipboard.nodes.map((node) => node.data.replicationScopeId).filter((id): id is string => Boolean(id)));
+    const scopeIdMap = new Map([...scopeIds].map((id) => [id, nanoid()]));
+    const groupIdMap = new Map(clipboard.groups.map((group) => [group.id, nanoid()]));
+    const preferredOffset = 40 * (canvasClipboardPasteCountRef.current + 1);
+    const pastedNodes = clipboard.nodes.map((source) => {
+      const id = idMap.get(source.id)!;
+      const nextData: ScatterNodeData = resetViggleSwapDemoRuntime({
+        ...source.data,
+        attachments: (copiedAttachments.get(source.id) || source.data.attachments).map((attachment) => ({ ...attachment })),
+        ...(source.data.replicationAnalysisNodeId
+          ? { replicationAnalysisNodeId: idMap.get(source.data.replicationAnalysisNodeId) ?? source.data.replicationAnalysisNodeId }
+          : {}),
+        ...(source.data.replicationScopeId
+          ? { replicationScopeId: scopeIdMap.get(source.data.replicationScopeId) ?? source.data.replicationScopeId }
+          : {}),
+        ...(source.data.videoFirstFrameReplaceImageOrder
+          ? { videoFirstFrameReplaceImageOrder: source.data.videoFirstFrameReplaceImageOrder.map((nodeId) => idMap.get(nodeId)).filter((nodeId): nodeId is string => Boolean(nodeId)) }
+          : {}),
+        ...(source.data.referenceAssignments
+          ? { referenceAssignments: Object.fromEntries(Object.entries(source.data.referenceAssignments)
+              .filter(([nodeId]) => idMap.has(nodeId))
+              .map(([nodeId, assignment]) => [idMap.get(nodeId)!, { ...assignment }])) }
+          : {})
+      });
+      if (source.data.nodeKind === "generic-prompt") {
+        nextData.genericPromptStatus = source.data.genericPromptText?.trim() ? "ready" : "idle";
+        nextData.genericPromptError = undefined;
+      }
+      if (isPixverseGenerationKind(source.data.nodeKind)) {
+        nextData.pixverseStatus = "idle";
+        nextData.pixverseError = undefined;
+        nextData.pixverseOutputNodeId = undefined;
+      }
+      if (source.data.nodeKind === "viggle-remake") {
+        nextData.viggleStatus = "idle";
+        nextData.viggleError = undefined;
+        nextData.viggleJobId = undefined;
+        nextData.viggleOutputNodeId = undefined;
+      }
+      for (const key of ["pixverseGenerationNodeId", "viggleGenerationNodeId", "depthOutputNodeId"] as const) {
+        const referencedId = source.data[key];
+        if (referencedId && idMap.has(referencedId)) nextData[key] = idMap.get(referencedId);
+      }
+
+      return {
+        ...source,
+        id,
+        selected: true,
+        position: { ...source.position },
+        data: nextData
+      };
+    });
+    const translation = { x: preferredOffset, y: preferredOffset };
+    for (const node of pastedNodes) {
+      node.position = roundPosition({ x: node.position.x + translation.x, y: node.position.y + translation.y });
+    }
+    const pastedEdges: ScatterEdge[] = clipboard.edges.map((edge) => ({
+      ...edge,
+      id: nanoid(),
+      source: idMap.get(edge.source)!,
+      target: idMap.get(edge.target)!,
+      ...(edge.routePoints ? { routePoints: edge.routePoints.map((point) => ({ x: point.x + translation.x, y: point.y + translation.y })) } : {})
+    }));
+    const pastedGroups: CanvasGroup[] = clipboard.groups.map((group) => {
+      const nextGroup: CanvasGroup = {
+        ...group,
+        id: groupIdMap.get(group.id)!,
+        nodeIds: group.nodeIds.flatMap((nodeId) => idMap.has(nodeId) ? [idMap.get(nodeId)!] : []),
+        childGroupIds: group.childGroupIds.flatMap((groupId) => groupIdMap.has(groupId) ? [groupIdMap.get(groupId)!] : []),
+        ...(group.parentGroupId && groupIdMap.has(group.parentGroupId) ? { parentGroupId: groupIdMap.get(group.parentGroupId)! } : {})
+      };
+      if (group.parentGroupId && !groupIdMap.has(group.parentGroupId)) delete nextGroup.parentGroupId;
+      if (group.bounds) nextGroup.bounds = {
+        x: group.bounds.x + translation.x,
+        y: group.bounds.y + translation.y,
+        width: group.bounds.width,
+        height: group.bounds.height
+      };
+      return nextGroup;
+    });
+
+    commitCanvasChange({
+      nodes: [...currentNodes.map((node) => ({ ...node, selected: false })), ...pastedNodes],
+      edges: [...pastedEdgesBase, ...pastedEdges],
+      groups: [...groups, ...pastedGroups]
+    });
+    canvasClipboardPasteCountRef.current += 1;
+    setSelectedNodeId(pastedNodes[pastedNodes.length - 1]?.id ?? null);
+    setSelectedEdgeIds([]);
+    setSelectedGroupIds(pastedGroups.map((group) => group.id));
+    return true;
+  }, [commitCanvasChange, groups, isCanvasView, project, setSelectedGroupIds, setSelectedNodeId, setStatus, t]);
+
   const handlePaste = useCallback(
     async (event: React.ClipboardEvent) => {
-      if (!project || !isCanvasView || assistantProviderPreferenceOpen || accessibilityPermissionOpen || settingsOpen || searchOpen) return;
+      if (!project || !isCanvasView || assistantProviderPreferenceOpen || accessibilityPermissionOpen || settingsOpen || searchOpen || isEditableTarget(event.target)) return;
 
       const files = event.clipboardData.files;
       if (files.length > 0) {
+        const fileList = Array.from(files);
+        const imageFiles = fileList.filter(isClipboardImageFile);
+        if (imageFiles.length && imageFiles.length === fileList.length) {
+          event.preventDefault();
+          try {
+            const inputs = await filesToInputs(imageFiles, "paste");
+            insertPastedMediaNodes(await window.scatter.saveAttachments(project.path, inputs));
+          } catch (error) {
+            setStatus(error instanceof Error ? error.message : t("status.addAttachmentFailed"));
+          }
+          return;
+        }
         event.preventDefault();
         beginHistoryTransaction();
         const target = ensureTargetNode();
@@ -4819,23 +8153,46 @@ function App(): ReactElement {
         return;
       }
 
+      const itemImageFiles = Array.from(event.clipboardData.items)
+        .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+        .map((item) => item.getAsFile())
+        .filter((file): file is File => Boolean(file));
+      if (itemImageFiles.length) {
+        event.preventDefault();
+        try {
+          const inputs = await filesToInputs(itemImageFiles, "paste");
+          insertPastedMediaNodes(await window.scatter.saveAttachments(project.path, inputs));
+        } catch (error) {
+          setStatus(error instanceof Error ? error.message : t("status.addAttachmentFailed"));
+        }
+        return;
+      }
+
       const text = event.clipboardData.getData("text/plain");
+      if (text.trim()) {
+        const remoteAttachment = await window.scatter.createRemoteMediaAttachment(text.trim());
+        if (remoteAttachment) {
+          event.preventDefault();
+          insertPastedMediaNodes([remoteAttachment]);
+          setStatus(t("status.remoteMediaAdded", { name: remoteAttachment.originalName }));
+          return;
+        }
+      }
       const savedImage = await window.scatter.saveClipboardImage(project.path);
       if (savedImage) {
         event.preventDefault();
-        beginHistoryTransaction();
-        const target = ensureTargetNode();
-        if (!target) {
-          cancelHistoryTransaction();
-          return;
-        }
-        appendAttachments(target.id, [savedImage]);
-        commitHistoryTransaction();
+        insertPastedMediaNodes([savedImage]);
         return;
       }
 
       const savedFiles = await window.scatter.saveClipboardFiles(project.path);
       if (savedFiles.length) {
+        const mediaOnly = savedFiles.every((attachment) => attachment.kind === "image" || attachment.kind === "video" || attachment.kind === "audio");
+        if (mediaOnly) {
+          event.preventDefault();
+          insertPastedMediaNodes(savedFiles);
+          return;
+        }
         event.preventDefault();
         beginHistoryTransaction();
         const target = ensureTargetNode();
@@ -4871,6 +8228,7 @@ function App(): ReactElement {
       cancelHistoryTransaction,
       commitHistoryTransaction,
       ensureTargetNode,
+      insertPastedMediaNodes,
       isCanvasView,
       project,
       searchOpen,
@@ -4894,7 +8252,26 @@ function App(): ReactElement {
       ) {
         return;
       }
+      if (!(event.target instanceof window.Node) || !canvasShellRef.current?.contains(event.target)) return;
       event.preventDefault();
+
+      const droppedFiles = Array.from(event.dataTransfer.files);
+      const mediaFiles = droppedFiles.filter((file) => isClipboardImageFile(file) || isDroppedVideoFile(file) || isDroppedAudioFile(file));
+      if (mediaFiles.length === droppedFiles.length) {
+        const dropScreenPosition = { x: event.clientX, y: event.clientY };
+        beginHistoryTransaction();
+        try {
+          const inputs = await filesToInputs(mediaFiles, "drop");
+          const saved = await window.scatter.saveAttachments(project.path, inputs);
+          insertPastedMediaNodes(saved, dropScreenPosition);
+          commitHistoryTransaction();
+        } catch (error) {
+          cancelHistoryTransaction();
+          setStatus(error instanceof Error ? error.message : t("status.addAttachmentFailed"));
+        }
+        return;
+      }
+
       beginHistoryTransaction();
       const target = ensureTargetNode();
       if (!target) {
@@ -4910,7 +8287,7 @@ function App(): ReactElement {
         setStatus(error instanceof Error ? error.message : t("status.addAttachmentFailed"));
       }
     },
-    [accessibilityPermissionOpen, addFilesToNode, assistantProviderPreferenceOpen, beginHistoryTransaction, cancelHistoryTransaction, commitHistoryTransaction, ensureTargetNode, isCanvasView, project, searchOpen, settingsOpen, setStatus, t]
+    [accessibilityPermissionOpen, addFilesToNode, assistantProviderPreferenceOpen, beginHistoryTransaction, cancelHistoryTransaction, commitHistoryTransaction, ensureTargetNode, insertPastedMediaNodes, isCanvasView, project, searchOpen, settingsOpen, setStatus, t]
   );
 
   const runActiveNode = useCallback(() => {
@@ -4920,7 +8297,23 @@ function App(): ReactElement {
       void runDepthConversion(selectedNode.id);
       return;
     }
-    if (selectedNode.data.nodeKind === "pixverse-generation") {
+    if (selectedNode.data.nodeKind === "video-frame-extract") {
+      void runVideoFrameExtraction(selectedNode.id);
+      return;
+    }
+    if (selectedNode.data.nodeKind === "audio-extract") {
+      void runAudioExtraction(selectedNode.id);
+      return;
+    }
+    if (selectedNode.data.nodeKind === "video-processing") {
+      void runVideoProcessing(selectedNode.id);
+      return;
+    }
+    if (selectedNode.data.nodeKind === "video-first-frame-replace") {
+      void runVideoFirstFrameReplace(selectedNode.id);
+      return;
+    }
+    if (isPixverseGenerationKind(selectedNode.data.nodeKind)) {
       void runPixverseGeneration(selectedNode.id);
       return;
     }
@@ -4928,8 +8321,24 @@ function App(): ReactElement {
       void runViggleRemake(selectedNode.id);
       return;
     }
+    if (selectedNode.data.nodeKind === "viggle-image-generation") {
+      void runViggleImageGeneration(selectedNode.id);
+      return;
+    }
+    if (selectedNode.data.nodeKind === "viggle-swap-demo") {
+      void runViggleSwapDemo(selectedNode.id);
+      return;
+    }
+    if (selectedNode.data.nodeKind === "viggle-swap-demo2") {
+      void runViggleSwapDemo2(selectedNode.id);
+      return;
+    }
     if (selectedNode.data.nodeKind === "generic-prompt") {
       void runPromptNode(selectedNode.id);
+      return;
+    }
+    if (selectedNode.data.nodeKind === "model-call") {
+      void runModelCallNode(selectedNode.id);
       return;
     }
     if (selectedNode.data.nodeKind === "replication-analysis" || selectedNode.data.nodeKind === "replication-comparison") {
@@ -4942,7 +8351,7 @@ function App(): ReactElement {
     }
     setTaskRunModeOverride({ nodeId: selectedNode.id, mode: "flow" });
     void runNode(selectedNode.id, "flow");
-  }, [isCanvasView, runDepthConversion, runNode, runPixverseGeneration, runViggleRemake, runPromptNode, runReplicationNode, selectedNode, setStatus, t]);
+  }, [isCanvasView, runDepthConversion, runVideoFrameExtraction, runAudioExtraction, runVideoProcessing, runVideoFirstFrameReplace, runNode, runPixverseGeneration, runViggleRemake, runViggleImageGeneration, runViggleSwapDemo, runViggleSwapDemo2, runPromptNode, runModelCallNode, runReplicationNode, selectedNode, setStatus, t]);
 
   useEffect(() => {
     if (selectedNodeId && isCanvasView) setDrawer("node");
@@ -4955,9 +8364,13 @@ function App(): ReactElement {
 
   const handleMove = useCallback<OnMove>((_event, viewport) => {
     setViewportZoom(viewport.zoom);
+    if (historyPreviewActive) {
+      setHistoryPreviewViewport(viewport);
+      return;
+    }
     setCanvasViewport(viewport);
     if (isReplicationDemo && replicationDemoProjectPath) replicationDemoViewportsRef.current.set(replicationDemoProjectPath, viewport);
-  }, [isReplicationDemo, replicationDemoProjectPath]);
+  }, [historyPreviewActive, isReplicationDemo, replicationDemoProjectPath]);
 
   const toggleTasksDrawer = useCallback(() => {
     if (!project || !isCanvasView) return;
@@ -4970,13 +8383,48 @@ function App(): ReactElement {
   }, [drawer, isCanvasView, project, selectedNode, setDrawer]);
 
   useEffect(() => {
-    function handleKeyDown(event: KeyboardEvent): void {
-      if (assistantProviderPreferenceOpen || accessibilityPermissionOpen || settingsOpen || searchOpen || isEditableTarget(event.target)) {
+    function handleUndoRedoKeyDown(event: KeyboardEvent): void {
+      if (
+        !isCanvasView ||
+        historyPreviewActive ||
+        assistantProviderPreferenceOpen ||
+        accessibilityPermissionOpen ||
+        settingsOpen ||
+        searchOpen ||
+        shortcutsOpen ||
+        isEditableTarget(event.target)
+      ) {
         return;
       }
 
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.key.toLowerCase() !== "z") return;
+
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.shiftKey) redo();
+      else undo();
+    }
+
+    window.addEventListener("keydown", handleUndoRedoKeyDown, { capture: true });
+    return () => window.removeEventListener("keydown", handleUndoRedoKeyDown, { capture: true });
+  }, [accessibilityPermissionOpen, assistantProviderPreferenceOpen, historyPreviewActive, isCanvasView, redo, searchOpen, settingsOpen, shortcutsOpen, undo]);
+
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent): void {
       const key = event.key.toLowerCase();
       const hasPrimaryModifier = event.metaKey || event.ctrlKey;
+      if (hasPrimaryModifier && !event.altKey && !event.shiftKey && key === "/" && !isEditableTarget(event.target)) {
+        event.preventDefault();
+        setShortcutsOpen(true);
+        return;
+      }
+      if (shortcutsOpen) {
+        if (event.key === "Escape") setShortcutsOpen(false);
+        return;
+      }
+      if (assistantProviderPreferenceOpen || accessibilityPermissionOpen || settingsOpen || searchOpen || isEditableTarget(event.target)) {
+        return;
+      }
 
       if (hasPrimaryModifier && !event.altKey) {
         if (!event.shiftKey && key === "f") {
@@ -5003,15 +8451,57 @@ function App(): ReactElement {
           return;
         }
 
-        if (!isCanvasView) return;
+        if (historyPreviewActive || !isCanvasView) return;
 
-        if (key === "z") {
-          event.preventDefault();
-          if (event.shiftKey) {
-            redo();
-          } else {
-            undo();
+        if (project && !event.shiftKey && (key === "c" || key === "x")) {
+          const nodeIds = new Set(nodes.filter((node) => node.selected).map((node) => node.id));
+          if (!nodeIds.size && selectedNodeId) nodeIds.add(selectedNodeId);
+          const selectedGroups = selectedGroupIds
+            .map((groupId) => groups.find((group) => group.id === groupId))
+            .filter((group): group is CanvasGroup => Boolean(group));
+          const copiedGroupIds = new Set(selectedGroups.flatMap((group) => collectGroupTreeIds(group.id, groups)));
+          for (const group of selectedGroups) {
+            for (const nodeId of collectGroupMemberIds(group.id, groups)) nodeIds.add(nodeId);
           }
+          const selectedNodes = nodes.filter((node) => nodeIds.has(node.id));
+          if (selectedNodes.length || selectedGroups.length) {
+            event.preventDefault();
+            event.stopPropagation();
+            const selectedIds = new Set(selectedNodes.map((node) => node.id));
+            canvasNodesClipboardRef.current = {
+              projectPath: project.path,
+              nodes: selectedNodes.map(cloneCanvasNode),
+              edges: edges
+                .filter((edge) => selectedIds.has(edge.source) && selectedIds.has(edge.target))
+                .map((edge) => ({ ...edge, ...(edge.routePoints ? { routePoints: edge.routePoints.map((point) => ({ ...point })) } : {}) })),
+              groups: groups.filter((group) => copiedGroupIds.has(group.id)).map((group) => structuredClone(group))
+            };
+            canvasClipboardPasteCountRef.current = 0;
+            if (key === "x") {
+              const nextNodes = nodes.filter((node) => !selectedIds.has(node.id));
+              const nextEdges = edgesForExistingNodes(edges, nextNodes);
+              const nextGroups = pruneGroupsAfterNodeRemoval([...selectedIds], groups)
+                .filter((group) => !copiedGroupIds.has(group.id))
+                .map((group) => ({
+                  ...group,
+                  childGroupIds: group.childGroupIds.filter((groupId) => !copiedGroupIds.has(groupId)),
+                  ...(group.parentGroupId && copiedGroupIds.has(group.parentGroupId) ? { parentGroupId: undefined } : {})
+                }));
+              commitCanvasChange({ nodes: normalizeReferenceNodes(nextNodes, nextEdges), edges: nextEdges, groups: nextGroups });
+              setSelectedNodeId(null);
+              setSelectedGroupIds([]);
+              setSelectedEdgeIds([]);
+            }
+            event.stopImmediatePropagation();
+            return;
+          }
+        }
+
+        if (project && !event.shiftKey && key === "v" && (canvasNodesClipboardRef.current?.nodes.length || canvasNodesClipboardRef.current?.groups.length)) {
+          event.preventDefault();
+          event.stopPropagation();
+          event.stopImmediatePropagation();
+          void pasteCopiedNodes();
           return;
         }
 
@@ -5056,7 +8546,7 @@ function App(): ReactElement {
         }
       }
 
-      if (!isCanvasView) return;
+      if (historyPreviewActive || !isCanvasView) return;
 
       // Figma real shortcut for toggling Auto Layout: Shift+A.
       if (project && event.shiftKey && !hasPrimaryModifier && !event.altKey && key === "a") {
@@ -5095,31 +8585,33 @@ function App(): ReactElement {
 
       if (event.key !== "Backspace" && event.key !== "Delete") return;
 
+      const hasSelectedNodes = nodes.some((node) => node.selected);
+      if (hasSelectedNodes) {
+        event.preventDefault();
+        deleteSelectedNodes();
+        return;
+      }
+
+      if (selectedNodeId && nodes.some((node) => node.id === selectedNodeId)) {
+        event.preventDefault();
+        deleteNode(selectedNodeId);
+        return;
+      }
+
       if (selectedEdgeIds.length) {
         event.preventDefault();
         deleteSelectedEdges();
         return;
       }
 
-      const hasSelectedNodes = nodes.some((node) => node.selected);
-      if (!hasSelectedNodes && !selectedNodeId && !selectedGroupId) return;
+      if (!selectedGroupId) return;
 
       event.preventDefault();
-      if (selectedGroupId && !hasSelectedNodes && !selectedNodeId) {
-        ungroupSelection();
-        return;
-      }
-      // Figma semantics: Delete removes the whole multi-selection, and any
-      // emptied groups are dropped in the SAME commit.
-      if (hasSelectedNodes) {
-        deleteSelectedNodes();
-      } else if (selectedNodeId) {
-        deleteNode(selectedNodeId);
-      }
+      ungroupSelection();
     }
 
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    window.addEventListener("keydown", handleKeyDown, { capture: true });
+    return () => window.removeEventListener("keydown", handleKeyDown, { capture: true });
   }, [
     accessibilityPermissionOpen,
     addNode,
@@ -5129,18 +8621,27 @@ function App(): ReactElement {
     deleteNode,
     deleteSelectedEdges,
     deleteSelectedNodes,
+    edges,
     fitCanvas,
     groupSelection,
+    historyPreviewActive,
     isCanvasView,
     nodes,
     openSettingsDialog,
+    pasteCopiedNodes,
     project,
     redo,
     runActiveNode,
     searchOpen,
+    shortcutsOpen,
     selectedEdgeIds,
     selectedNodeId,
     selectedGroupId,
+    selectedGroupIds,
+    groups,
+    commitCanvasChange,
+    normalizeReferenceNodes,
+    setSelectedGroupIds,
     settingsOpen,
     toggleAutoLayout,
     toggleMarkdownDrawer,
@@ -5166,42 +8667,6 @@ function App(): ReactElement {
     [nodes, replaceCanvasLive, setSelectedNodeId, viewportZoom]
   );
 
-  const startMarkdownResize = useCallback((event: ReactPointerEvent<HTMLButtonElement>) => {
-    if (drawer !== "markdown") return;
-    const container = workspaceContentRef.current;
-    if (!container) return;
-    event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    setIsResizingMarkdownPanel(true);
-
-    const updateRatio = (clientX: number): void => {
-      const rect = container.getBoundingClientRect();
-      const totalWidth = rect.width - 12;
-      if (totalWidth <= MARKDOWN_PANEL_MIN_WIDTH * 2) return;
-      const markdownWidth = rect.right - clientX;
-      const minRatio = MARKDOWN_PANEL_MIN_WIDTH / totalWidth;
-      const maxRatio = 1 - minRatio;
-      const nextRatio = Math.min(maxRatio, Math.max(minRatio, markdownWidth / totalWidth));
-      setMarkdownPanelRatio(nextRatio);
-    };
-
-    updateRatio(event.clientX);
-
-    const handlePointerMove = (moveEvent: PointerEvent): void => {
-      updateRatio(moveEvent.clientX);
-    };
-    const stopResize = (): void => {
-      setIsResizingMarkdownPanel(false);
-      window.removeEventListener("pointermove", handlePointerMove);
-      window.removeEventListener("pointerup", stopResize);
-      window.removeEventListener("pointercancel", stopResize);
-    };
-
-    window.addEventListener("pointermove", handlePointerMove);
-    window.addEventListener("pointerup", stopResize);
-    window.addEventListener("pointercancel", stopResize);
-  }, [drawer]);
-
   if (isSplashWindow) {
     return (
       <I18nProvider language={language}>
@@ -5225,6 +8690,39 @@ function App(): ReactElement {
     );
   }
 
+  const rightDrawer = (
+    <RightDrawer
+      drawer={drawer}
+      nodes={nodes}
+      edges={edges}
+      selectedNodeId={selectedNodeId}
+      markdown={markdownResult.markdown}
+      currentRunMode={selectedRunMode}
+      onSelectNode={focusCanvasNode}
+      onOpenPresets={(nodeId) => { setPresetsNodeId(nodeId); setPresetsOpen(true); }}
+      onPickMediaNode={pickMediaNodeForSelected}
+      onGetEagleBridgeStatus={getEagleBridgeStatus}
+      onOpenEagleSelection={openEagleSelection}
+      onImportEagleSelected={importEagleSelectionForSelectedNode}
+      onClose={() => setDrawer(null)}
+    />
+  );
+  const mediaPickerTarget = mediaPickerTargetNodeId ? nodes.find((node) => node.id === mediaPickerTargetNodeId) : null;
+  const canvasOverlayDrawer =
+    isCanvasView && (drawer === "node" || drawer === "markdown") && canvasOverlayHost
+      ? createPortal(rightDrawer, canvasOverlayHost)
+      : rightDrawer;
+  const startupQuickNodes: Array<{ kind: QuickCreateKind; icon: string; title: string; description: string }> = [
+    { kind: "task", icon: "tasks", title: t("startupBlank.task"), description: t("startupBlank.taskDescription") },
+    { kind: "model-call", icon: "sparkles", title: t("startupBlank.modelCall"), description: t("startupBlank.modelCallDescription") },
+    { kind: "image-reference", icon: "image-square", title: t("startupBlank.image"), description: t("startupBlank.imageDescription") },
+    { kind: "video-reference", icon: "video", title: t("startupBlank.video"), description: t("startupBlank.videoDescription") },
+    { kind: "audio-reference", icon: "voice-5-bars, soundwave.svg", title: t("startupBlank.audio"), description: t("startupBlank.audioDescription") },
+    { kind: "pixverse-image-generation", icon: "image-square", title: t("startupBlank.pixverseImage"), description: t("startupBlank.pixverseImageDescription") },
+    { kind: "pixverse-video-generation", icon: "video", title: t("startupBlank.pixverseVideo"), description: t("startupBlank.pixverseVideoDescription") },
+    { kind: "viggle-image-generation", icon: "image-square", title: t("workflow.viggleImageGenerationNode"), description: t("workflow.viggleImageStartupDescription") }
+  ];
+
   return (
     <I18nProvider language={language}>
       <main
@@ -5239,17 +8737,20 @@ function App(): ReactElement {
       <Sidebar
         recentProjects={recentProjects}
         activePath={isCanvasView ? project?.path : undefined}
+        activeCanvasId={isCanvasView ? project?.canvasId : undefined}
         achievementsActive={isAchievementsView}
         resultsActive={isResultsView}
-        modelsActive={isModelsView}
         collapsed={sidebarCollapsed}
         onCreateProject={createProject}
-        onCreateReplicationDemo={() => void createReplicationDemo()}
         onOpenAchievements={openAchievements}
         onOpenResults={openResultsView}
-        onOpenModels={openModelsView}
-        onOpenHistory={() => setHistoryOpen(true)}
-        onOpenRecent={(projectPath) => void openRecentProject(projectPath)}
+        onOpenRecent={(projectPath, canvasId) => void openRecentProject(projectPath, canvasId)}
+        onCreateCanvas={(projectPath) => void createCanvasForProject(projectPath)}
+        onRenameProject={renameProjectFromSidebar}
+        onRenameCanvas={renameCanvasFromSidebar}
+        onReorderCanvases={reorderCanvasesFromSidebar}
+        onMoveCanvas={moveCanvasFromSidebar}
+        onDeleteCanvas={deleteCanvasFromSidebar}
         onOpenSearch={() => setSearchOpen(true)}
         onOpenSettings={openSettingsDialog}
         onRemoveRecent={(projectPath) => void removeRecentProject(projectPath)}
@@ -5259,125 +8760,149 @@ function App(): ReactElement {
         <Topbar
           activeDrawer={isCanvasView ? (drawer === "node" ? null : drawer) : null}
           canOpenMarkdown={isCanvasView && Boolean(selectedNode)}
-          canRun={isCanvasView && Boolean(selectedNode) && !previewOnly}
           sidebarCollapsed={sidebarCollapsed}
           updateState={updateState}
           disabled={!project || !isCanvasView}
           onCreateProject={createProject}
           onUpdate={() => void runTopbarUpdateAction()}
-          onRunActive={runActiveNode}
           onOpenTasks={toggleTasksDrawer}
           onOpenMarkdown={toggleMarkdownDrawer}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
           onToggleSidebar={() => setSidebarCollapsed((collapsed) => !collapsed)}
         />
         <div
-          className={`workspace-content ${isCanvasView && drawer ? "has-right-sidebar" : ""} ${isCanvasView && drawer === "markdown" ? "has-markdown-sidebar" : ""} ${isCanvasView && isResizingMarkdownPanel ? "is-resizing-markdown" : ""}`}
-          ref={workspaceContentRef}
-          style={
-            isCanvasView && drawer === "markdown"
-              ? ({
-                  "--markdown-panel-ratio": markdownPanelRatio,
-                  "--canvas-panel-ratio": 1 - markdownPanelRatio
-                } as CSSProperties)
-              : undefined
-          }
+          className={`workspace-content ${isCanvasView && drawer === "tasks" ? "has-right-sidebar" : ""}`}
         >
           {isAchievementsView ? (
             <AchievementsWall achievementState={achievementState} />
           ) : isResultsView && project ? (
-            <ResultsLibrary nodes={nodes} onReuseNew={reuseResultNew} onReuseCurrent={reuseResultCurrent} onSaveAsModel={saveResultAsModel} />
-          ) : isModelsView && project ? (
-            <ModelLibrary items={modelLibrary} onUpload={uploadModelImages} onRename={renameModelItem} onDelete={deleteModelItem} onUse={pickModelForSelected} />
+            <ResultsLibrary nodes={nodes} savedMedia={modelLibrary} onReuseNew={reuseResultNew} onReuseCurrent={reuseResultCurrent} />
           ) : project ? (
             <>
               <div
-                className={`canvas-shell ${canvasRevealActive ? "is-revealing" : ""} ${isConnecting ? "is-connecting" : ""} ${connectionPreview ? "has-connection-preview" : ""}`}
-                ref={canvasShellRef}
+                className={`canvas-shell ${canvasRevealActive ? "is-revealing" : ""} ${isConnecting ? "is-connecting" : ""} ${connectionPreview ? "has-connection-preview" : ""} ${historyPreviewActive ? "is-history-preview" : ""}`}
+                ref={setCanvasShellElement}
                 onAnimationEnd={(event) => {
                   if (event.animationName === "canvas-project-reveal") setCanvasRevealActive(false);
                 }}
               >
+                <header className="canvas-fixed-header nodrag" onPointerDown={(event) => event.stopPropagation()}>
+                  <div className="canvas-fixed-title">
+                    {canvasTitleEditing ? (
+                      <input
+                        className="canvas-fixed-title-input"
+                        aria-label={t("canvas.rename")}
+                        autoFocus
+                        value={canvasTitleDraft}
+                        onChange={(event) => setCanvasTitleDraft(event.currentTarget.value)}
+                        onBlur={() => {
+                          const name = canvasTitleDraft.trim();
+                          if (project.canvasId && name) void renameCanvasFromSidebar(project.path, project.canvasId, name);
+                          setCanvasTitleEditing(false);
+                        }}
+                        onKeyDown={(event) => {
+                          event.stopPropagation();
+                          if (event.key === "Enter") event.currentTarget.blur();
+                          if (event.key === "Escape") {
+                            event.preventDefault();
+                            setCanvasTitleDraft(project.canvasName || project.name);
+                            setCanvasTitleEditing(false);
+                          }
+                        }}
+                      />
+                    ) : (
+                      <>
+                        <strong
+                          className="canvas-fixed-title-text"
+                          title={project.canvasName || project.name}
+                          onDoubleClick={() => {
+                            if (historyPreviewActive) return;
+                            setCanvasTitleDraft(project.canvasName || project.name);
+                            setCanvasTitleEditing(true);
+                          }}
+                        >
+                          {project.canvasName || project.name}
+                        </strong>
+                      </>
+                    )}
+                  </div>
+                  <div className="canvas-fixed-actions">
+                    {historyPreview ? (
+                      <div className="history-preview-actions" role="status">
+                        <span className="history-preview-label" title={historyPreview.label}>
+                          <Icon name="eye" size={15} />
+                          <span>{t("history.previewing")}: {historyPreview.kind === "manual" ? historyPreview.label : new Date(historyPreview.createdAt).toLocaleString(language === "zh" ? "zh-CN" : "en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</span>
+                        </span>
+                        <button className="history-preview-restore" type="button" onClick={() => void restorePreviewedHistoryVersion()}>
+                          <Icon name="arrow-rotate-ccw" size={15} />
+                          <span>{t("history.restore")}</span>
+                        </button>
+                        <button className="history-preview-close" type="button" onClick={closeHistoryPreview}>
+                          <Icon name="x" size={15} />
+                          <span>{t("history.closePreview")}</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <span className={`canvas-fixed-save-status ${isSaving ? "is-saving" : "is-saved"}`} role="status">
+                          <i aria-hidden="true" />{isSaving ? t("canvas.saving") : t("canvas.saved")}
+                        </span>
+                        <button
+                          className="canvas-fixed-run"
+                          type="button"
+                          title={previewOnly ? t("status.previewOnly") : t("canvas.run")}
+                          aria-label={previewOnly ? t("status.previewOnly") : t("canvas.run")}
+                          disabled={!selectedNode || previewOnly || selectedNode.data.viggleStatus === "running" || selectedNode.data.pixverseStatus === "running" || selectedNode.data.depthStatus === "converting"}
+                          onClick={(event) => { event.stopPropagation(); runActiveNode(); }}
+                        >
+                          <Icon name="play-1" size={15} />
+                          <span>{t("canvas.run")}</span>
+                        </button>
+                        <RadixDropdownMenu.Root>
+                          <RadixDropdownMenu.Trigger asChild>
+                            <IconButton className="canvas-fixed-more-trigger" filled={false} icon="dots-horizontal" size="lg" aria-label={t("canvas.moreActions")} title={t("canvas.moreActions")} disabled={canvasTitleEditing} />
+                          </RadixDropdownMenu.Trigger>
+                          <RadixDropdownMenu.Portal>
+                            <RadixDropdownMenu.Content className="dropdown-content workflow-node-menu canvas-fixed-more-menu" sideOffset={8} align="end">
+                              <RadixDropdownMenu.Item
+                                className="workflow-node-menu-item"
+                                onSelect={() => {
+                                  setCanvasTitleDraft(project.canvasName || project.name);
+                                  setCanvasTitleEditing(true);
+                                }}
+                              >
+                                <Icon name="canvas-rename" size={16} />
+                                <span>{t("canvas.rename")}</span>
+                              </RadixDropdownMenu.Item>
+                              <RadixDropdownMenu.Item
+                                className="workflow-node-menu-item"
+                                onSelect={() => window.requestAnimationFrame(() => setHistoryOpen(true))}
+                              >
+                                <Icon name="canvas-history" size={16} />
+                                <span>{t("history.title")}</span>
+                              </RadixDropdownMenu.Item>
+                              <RadixDropdownMenu.Item
+                                className="workflow-node-menu-item"
+                                disabled={!project}
+                                onSelect={() => window.requestAnimationFrame(() => setGithubCanvasDialogOpen(true))}
+                              >
+                                <Icon name="share" size={16} />
+                                <span>{t("canvas.share")}</span>
+                              </RadixDropdownMenu.Item>
+                            </RadixDropdownMenu.Content>
+                          </RadixDropdownMenu.Portal>
+                        </RadixDropdownMenu.Root>
+                      </>
+                    )}
+                  </div>
+                </header>
                 {previewOnly ? (
                   <div className="canvas-preview-only-banner" role="status">
                     <strong>{t("canvas.previewOnlyTitle")}</strong>
                     <span>{t("canvas.previewOnlyDescription")}</span>
                   </div>
                 ) : null}
-                {/* Floating alignment bar: only while >=2 nodes are selected.
-                    Fixed screen-space, NOT scaled by canvas zoom. Pointer events
-                    are stopped so clicking buttons never starts box-select/pan. */}
-                {selectedCanvasNodes.length >= 2 && (
-                  <div className="canvas-align-bar" onPointerDown={(e) => e.stopPropagation()}>
-                    <TooltipAnchor label={t("canvas.alignLeft")} side="bottom">
-                      <ToolbarItem icon="align-left" aria-label={t("canvas.alignLeft")} onClick={() => alignSelection("left")} />
-                    </TooltipAnchor>
-                    <TooltipAnchor label={t("canvas.alignCenterX")} side="bottom">
-                      <ToolbarItem icon="align-center-x" aria-label={t("canvas.alignCenterX")} onClick={() => alignSelection("centerX")} />
-                    </TooltipAnchor>
-                    <TooltipAnchor label={t("canvas.alignRight")} side="bottom">
-                      <ToolbarItem icon="align-right" aria-label={t("canvas.alignRight")} onClick={() => alignSelection("right")} />
-                    </TooltipAnchor>
-                    <span className="canvas-align-bar-divider" />
-                    <TooltipAnchor label={t("canvas.alignTop")} side="bottom">
-                      <ToolbarItem icon="align-top" aria-label={t("canvas.alignTop")} onClick={() => alignSelection("top")} />
-                    </TooltipAnchor>
-                    <TooltipAnchor label={t("canvas.alignCenterY")} side="bottom">
-                      <ToolbarItem icon="align-center-y" aria-label={t("canvas.alignCenterY")} onClick={() => alignSelection("centerY")} />
-                    </TooltipAnchor>
-                    <TooltipAnchor label={t("canvas.alignBottom")} side="bottom">
-                      <ToolbarItem icon="align-bottom" aria-label={t("canvas.alignBottom")} onClick={() => alignSelection("bottom")} />
-                    </TooltipAnchor>
-                    <span className="canvas-align-bar-divider" />
-                    <TooltipAnchor label={t("canvas.quickTidyUp")} side="bottom">
-                      <ToolbarItem
-                        icon="tidy-up"
-                        aria-label={t("canvas.quickTidyUp")}
-                        disabled={selectedCanvasNodes.length < 2 || selectionHasLayoutGroupNode}
-                        onClick={tidySelection}
-                      />
-                    </TooltipAnchor>
-                    <RadixDropdownMenu.Root>
-                      <TooltipAnchor label={t("canvas.moreActions")} side="bottom">
-                        <RadixDropdownMenu.Trigger asChild>
-                          <ToolbarItem icon={recommendIcon} aria-label={arrangementMenuLabel} />
-                        </RadixDropdownMenu.Trigger>
-                      </TooltipAnchor>
-                      <RadixDropdownMenu.Portal>
-                        <RadixDropdownMenu.Content
-                          className="dropdown-content workflow-node-menu"
-                          sideOffset={10}
-                          align="end"
-                        >
-                          <RadixDropdownMenu.Item
-                            className="workflow-node-menu-item canvas-layout-menu-item"
-                            disabled={selectedCanvasNodes.length < 2}
-                            onSelect={tidySelection}
-                          >
-                            <Icon name="tidy-up-menu" size={20} />
-                            {t("canvas.tidyUp")}
-                          </RadixDropdownMenu.Item>
-                          <RadixDropdownMenu.Item
-                            className="workflow-node-menu-item canvas-layout-menu-item"
-                            disabled={selectedCanvasNodes.length < 3 || selectionHasLayoutGroupNode}
-                            onSelect={() => distributeSelection("vertical")}
-                          >
-                            <Icon name="distribute-vertical-menu" size={20} />
-                            {t("canvas.distributeVertical")}
-                          </RadixDropdownMenu.Item>
-                          <RadixDropdownMenu.Item
-                            className="workflow-node-menu-item canvas-layout-menu-item"
-                            disabled={selectedCanvasNodes.length < 3 || selectionHasLayoutGroupNode}
-                            onSelect={() => distributeSelection("horizontal")}
-                          >
-                            <Icon name="distribute-horizontal-menu" size={20} />
-                            {t("canvas.distributeHorizontal")}
-                          </RadixDropdownMenu.Item>
-                        </RadixDropdownMenu.Content>
-                      </RadixDropdownMenu.Portal>
-                    </RadixDropdownMenu.Root>
-                  </div>
-                )}
-                {activeLayoutGroup?.layout && (
+                {!historyPreviewActive && !selectedGroupId && activeLayoutGroup?.layout && (
                   <div
                     className="canvas-layout-controls-panel"
                     onPointerDown={(e) => e.stopPropagation()}
@@ -5388,18 +8913,44 @@ function App(): ReactElement {
                     />
                   </div>
                 )}
+                {!historyPreviewActive && selectedGroup && selectedGroupBounds ? (
+                  <CanvasGroupInspector
+                    group={selectedGroup}
+                    bounds={selectedGroupBounds}
+                    onClose={() => setSelectedGroupId(null)}
+                    onRename={(name) => commitGroupRename(selectedGroup.id, name)}
+                    onResize={(width, height, dimension) => resizeGroupFrame(selectedGroup.id, width, height, dimension)}
+                    onSetSizing={(dimension, mode) => setGroupSizing(selectedGroup.id, dimension, mode)}
+                    onToggleLayout={() => toggleAutoLayout(selectedGroup.id)}
+                    onLayoutChange={(patch) => updateActiveGroupLayout(patch, selectedGroup.id)}
+                    onAppearanceChange={(patch) => updateGroupAppearance(selectedGroup.id, patch)}
+                  />
+                ) : null}
                 <div
                   className="canvas-section-layer"
                   style={{
-                    transform: `translate(${canvasViewport.x}px, ${canvasViewport.y}px) scale(${canvasViewport.zoom})`
+                    transform: `translate(${displayViewport.x}px, ${displayViewport.y}px) scale(${displayViewport.zoom})`,
+                    pointerEvents: historyPreviewActive ? "none" : undefined
                   }}
                 >
                   {renderedGroups.map((group) => {
-                    const inverseZoom = 1 / Math.max(canvasViewport.zoom, 0.01);
-                    const memberIds = collectGroupMemberIds(group.id, groups);
-                    const isSelected = selectedGroupId === group.id || (selectedGroupId === null
+                    const inverseZoom = 1 / Math.max(displayViewport.zoom, 0.01);
+                    const memberIds = collectGroupMemberIds(group.id, displayGroups);
+                    const appearance = group.appearance;
+                    const fill = appearance?.fill || "#d9d9d9";
+                    const fillOpacity = appearance?.fillOpacity ?? 8;
+                    const stroke = appearance?.stroke || "#818181";
+                    const strokeWidth = appearance?.strokeWidth ?? 1;
+                    const radius = appearance?.radius ?? 16;
+                    const corners = appearance?.cornerRadii;
+                    const cornerRadius = corners
+                      ? `${corners.topLeft * inverseZoom}px ${corners.topRight * inverseZoom}px ${corners.bottomRight * inverseZoom}px ${corners.bottomLeft * inverseZoom}px`
+                      : `${radius * inverseZoom}px`;
+                    const fillVisible = appearance?.fillVisible ?? true;
+                    const strokeVisible = appearance?.strokeVisible ?? true;
+                    const isSelected = !historyPreviewActive && (selectedGroupId === group.id || (selectedGroupId === null
                       && memberIds.length > 0
-                      && memberIds.every((id) => selectedCanvasNodes.some((node) => node.id === id)));
+                      && memberIds.every((id) => selectedCanvasNodes.some((node) => node.id === id))));
                     return (
                       <div
                         key={group.id}
@@ -5409,8 +8960,11 @@ function App(): ReactElement {
                           top: group.y,
                           width: group.width,
                           height: group.height,
-                          borderWidth: (isSelected ? 1.5 : 1) * inverseZoom,
-                          borderRadius: 16 * inverseZoom
+                          borderWidth: isSelected ? 1.5 * inverseZoom : strokeVisible ? strokeWidth * inverseZoom : 0,
+                          borderColor: isSelected ? "var(--color-primary)" : stroke,
+                          borderRadius: cornerRadius,
+                          backgroundColor: fillVisible ? `color-mix(in srgb, ${fill} ${fillOpacity}%, transparent)` : "transparent",
+                          opacity: (appearance?.opacity ?? 100) / 100
                         }}
                         role="group"
                         aria-label={group.name}
@@ -5469,20 +9023,30 @@ function App(): ReactElement {
                 <ReactFlow
                   nodes={flowNodes}
                   edges={flowEdges}
+                  onlyRenderVisibleElements
                   nodeTypes={nodeTypes}
                   edgeTypes={edgeTypes}
                   connectionLineComponent={ScatterConnectionLine}
                   onNodesChange={onNodesChange as any}
                   onEdgesChange={onEdgesChange as any}
+                  deleteKeyCode={null}
                   onConnect={onConnect}
+                  onReconnect={handleReconnect}
+                  onReconnectStart={handleReconnectStart}
+                  onReconnectEnd={handleReconnectEnd}
+                  nodesConnectable={!historyPreviewActive}
+                  edgesReconnectable={!historyPreviewActive}
+                  elementsSelectable={!historyPreviewActive}
+                  reconnectRadius={16}
                   onNodeClick={handleNodeClick}
                   onPaneClick={handlePaneClick}
+                  onSelectionStart={handleSelectionStart}
                   onSelectionEnd={handleSelectionEnd}
                   selectionKeyCode={null}
-                  selectionOnDrag={!panModeActive}
+                  selectionOnDrag={!historyPreviewActive && !panModeActive}
                   selectionMode={SelectionMode.Partial}
                   multiSelectionKeyCode="Shift"
-                  panOnDrag={panModeActive ? true : [1]}
+                  panOnDrag={historyPreviewActive || panModeActive ? true : [1]}
                   panActivationKeyCode={null}
                   panOnScroll
                   panOnScrollMode={PanOnScrollMode.Free}
@@ -5490,7 +9054,7 @@ function App(): ReactElement {
                   zoomOnPinch
                   zoomOnDoubleClick={false}
                   zoomActivationKeyCode="Meta"
-                  nodesDraggable={!panModeActive && !shiftSelectionActive}
+                  nodesDraggable={!historyPreviewActive && !panModeActive && !shiftSelectionActive}
                   disableKeyboardA11y
                   onConnectStart={handleConnectStart}
                   onConnectEnd={handleConnectEnd}
@@ -5505,15 +9069,19 @@ function App(): ReactElement {
                   isValidConnection={isValidConnection}
                   onInit={(instance) => {
                     flowInstanceRef.current = instance;
-                    if (isReplicationDemo) {
+                    if (historyPreview) {
+                      void instance.setViewport(historyPreviewViewport ?? historyPreview.document.viewport, { duration: 0 });
+                    } else if (isReplicationDemo) {
                       focusReplicationDemo(instance);
+                    } else if (scatterDocument?.viewport) {
+                      void instance.setViewport(scatterDocument.viewport, { duration: 0 });
+                      setCanvasViewport(scatterDocument.viewport);
+                      setViewportZoom(scatterDocument.viewport.zoom);
                     } else {
                       setCanvasViewport(instance.getViewport());
                     }
                   }}
                   onMove={handleMove}
-                  fitView={!isReplicationDemo}
-                  deleteKeyCode={null}
                   minZoom={0.2}
                   maxZoom={2}
                   proOptions={proOptions}
@@ -5521,12 +9089,47 @@ function App(): ReactElement {
                 >
                   <Background gap={200} size={0} color="transparent" />
                 </ReactFlow>
-                {canvasTool === "section" && !spacePanActive && (
+                {connectionNodePicker ? (
+                  <div className="connection-node-picker-scrim" onPointerDown={() => setConnectionNodePicker(null)}>
+                    <div
+                      className="connection-node-picker"
+                      role="dialog"
+                      aria-label={t("workflow.chooseConnectedNode")}
+                      style={{ left: connectionNodePicker.left, top: connectionNodePicker.top }}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onKeyDown={(event) => {
+                        if (event.key === "Escape") {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          setConnectionNodePicker(null);
+                        }
+                      }}
+                    >
+                      <div className="connection-node-picker-header">
+                        <strong>{t("workflow.chooseConnectedNode")}</strong>
+                      </div>
+                      <div className="connection-node-picker-options">
+                        {connectionNodeOptions.length ? connectionNodeOptions.map((option) => (
+                          <button
+                            className="connection-node-picker-option"
+                            key={option.kind}
+                            type="button"
+                            onClick={() => createNodeFromConnectionPicker(option.kind)}
+                          >
+                            <Icon name={option.icon} size={16} />
+                            <span>{option.label}</span>
+                          </button>
+                        )) : <div className="connection-node-picker-empty">{t("workflow.noCompatibleNodes")}</div>}
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
+                {!historyPreviewActive && canvasTool === "section" && !spacePanActive && (
                   <div className="canvas-section-draw-overlay" onPointerDown={onSectionDrawPointerDown} aria-label={t("canvas.sectionToolHelp")}>
                     {sectionDraft && (
                       <div
                         className="canvas-section-draft-layer"
-                        style={{ transform: `translate(${canvasViewport.x}px, ${canvasViewport.y}px) scale(${canvasViewport.zoom})` }}
+                        style={{ transform: `translate(${displayViewport.x}px, ${displayViewport.y}px) scale(${displayViewport.zoom})` }}
                       >
                         <div
                           className="canvas-section-draft"
@@ -5535,8 +9138,8 @@ function App(): ReactElement {
                             top: sectionDraft.y,
                             width: sectionDraft.width,
                             height: sectionDraft.height,
-                            borderWidth: 1 / Math.max(canvasViewport.zoom, 0.01),
-                            borderRadius: 16 / Math.max(canvasViewport.zoom, 0.01)
+                            borderWidth: 1 / Math.max(displayViewport.zoom, 0.01),
+                            borderRadius: 16 / Math.max(displayViewport.zoom, 0.01)
                           }}
                         />
                       </div>
@@ -5563,81 +9166,29 @@ function App(): ReactElement {
                     </TooltipAnchor>
                     <RadixDropdownMenu.Portal>
                       <RadixDropdownMenu.Content className="dropdown-content workflow-node-menu" sideOffset={10} align="start">
-                        <RadixDropdownMenu.Item className="workflow-node-menu-item" onSelect={() => addReplicationAnalysis("photo")}>{t("workflow.replicationAnalysisPhoto")}</RadixDropdownMenu.Item>
-                        <RadixDropdownMenu.Item className="workflow-node-menu-item" onSelect={() => addReplicationAnalysis("video")}>{t("workflow.replicationAnalysisVideo")}</RadixDropdownMenu.Item>
-                        <RadixDropdownMenu.Item className="workflow-node-menu-item" onSelect={() => addReplicationScope("photo")}>{t("workflow.replicationPhotoScope")}</RadixDropdownMenu.Item>
-                        <RadixDropdownMenu.Item className="workflow-node-menu-item" onSelect={() => addReplicationScope("video")}>{t("workflow.replicationVideoScope")}</RadixDropdownMenu.Item>
-                        <RadixDropdownMenu.Item className="workflow-node-menu-item" onSelect={() => addReplicationScope("role")}>{t("workflow.replicationRoleScope")}</RadixDropdownMenu.Item>
-                        <RadixDropdownMenu.Item className="workflow-node-menu-item" onSelect={() => addReplicationScope("segment")}>{t("workflow.replicationSegmentScope")}</RadixDropdownMenu.Item>
-                        <RadixDropdownMenu.Item className="workflow-node-menu-item" onSelect={() => addNode("replication-comparison")}>{t("workflow.replicationComparisonNode")}</RadixDropdownMenu.Item>
-                        <RadixDropdownMenu.Separator className="dropdown-separator" />
                         {([
-                          ["task", "任务节点"],
-                          ["generic-prompt", t("workflow.genericPromptNode")],
+                          ["task", t("startupBlank.task")],
+                          ["model-call", t("workflow.modelCallNode")],
+                          ["text-output", t("workflow.modelCallOutputNode")],
                           ["seedance-generation", t("workflow.seedanceGenerationNode")],
-                          ["image-reference", t("workflow.imageNode")],
-                          ["video-reference", t("workflow.videoNode")],
+                          ["media-reference", t("workflow.mediaNode")],
+                          ["audio-reference", t("workflow.audioNode")],
                           ["role-binding", t("workflow.roleBindingNode")],
                           ["reference-binding", t("workflow.referenceBindingNode")],
                           ["depth-conversion", t("workflow.depthNode")],
-                          ["pixverse-generation", t("workflow.pixverseGenerationNode")],
-                          ["viggle-remake", t("workflow.viggleRemakeNode")]
+                          ["audio-extract", t("workflow.audioExtractNode")],
+                          ["video-processing", t("workflow.videoProcessingNode")],
+                          ["multitrack-editor", t("workflow.multitrackEditorNode")],
+                          ["video-first-frame-replace", t("workflow.firstFrameReplaceNode")],
+                          ["pixverse-image-generation", t("workflow.pixverseImageGenerationNode")],
+                          ["pixverse-video-generation", t("workflow.pixverseVideoGenerationNode")],
+                          ["viggle-remake", t("workflow.viggleRemakeNode")],
+                          ["viggle-image-generation", t("workflow.viggleImageGenerationNode")],
+                          ["viggle-swap-demo", t("workflow.viggleSwapDemoNode")],
+                          ["viggle-swap-demo2", t("workflow.viggleSwapDemo2Node")]
                         ] as Array<[WorkflowNodeKind, string]>).map(([kind, label]) => (
                           <RadixDropdownMenu.Item key={kind} className="workflow-node-menu-item" onSelect={() => addNode(kind)}>{label}</RadixDropdownMenu.Item>
                         ))}
-                      </RadixDropdownMenu.Content>
-                    </RadixDropdownMenu.Portal>
-                  </RadixDropdownMenu.Root>
-                  <RadixDropdownMenu.Root>
-                    <TooltipAnchor label={t("canvas.arrange")} shortcut={shortcuts.group}>
-                      <RadixDropdownMenu.Trigger asChild>
-                        <IconButton className="canvas-toolbar-button" filled={false} icon="stack" size="lg" aria-label={t("canvas.arrange")} />
-                      </RadixDropdownMenu.Trigger>
-                    </TooltipAnchor>
-                    <RadixDropdownMenu.Portal>
-                      <RadixDropdownMenu.Content className="dropdown-content workflow-node-menu" sideOffset={10} align="start">
-                        <RadixDropdownMenu.Item
-                          className="workflow-node-menu-item"
-                          disabled={selectedCanvasNodes.length < 1}
-                          onSelect={groupSelection}
-                        >
-                          {t("canvas.group")} · {shortcuts.group}
-                        </RadixDropdownMenu.Item>
-                        <RadixDropdownMenu.Item
-                          className="workflow-node-menu-item"
-                          onSelect={() => setCanvasTool("section")}
-                        >
-                          {t("canvas.sectionTool")} · {shortcuts.sectionTool}
-                        </RadixDropdownMenu.Item>
-                        <RadixDropdownMenu.Item
-                          className="workflow-node-menu-item"
-                          disabled={!selectedGroupId && selectedCanvasNodes.length < 1}
-                          onSelect={ungroupSelection}
-                        >
-                          {t("canvas.ungroup")} · {shortcuts.ungroup}
-                        </RadixDropdownMenu.Item>
-                        <div className="workflow-node-menu-separator" />
-                        <RadixDropdownMenu.Item
-                          className="workflow-node-menu-item"
-                          disabled={selectedCanvasNodes.length < 3 || selectionHasLayoutGroupNode}
-                          onSelect={() => distributeSelection("horizontal")}
-                        >
-                          {selectionHasLayoutGroupNode ? "选区含自动布局节点，请调整组间距" : t("canvas.distributeHorizontal")}
-                        </RadixDropdownMenu.Item>
-                        <RadixDropdownMenu.Item
-                          className="workflow-node-menu-item"
-                          disabled={selectedCanvasNodes.length < 3 || selectionHasLayoutGroupNode}
-                          onSelect={() => distributeSelection("vertical")}
-                        >
-                          {selectionHasLayoutGroupNode ? "选区含自动布局节点，请调整组间距" : t("canvas.distributeVertical")}
-                        </RadixDropdownMenu.Item>
-                        <div className="workflow-node-menu-separator" />
-                        <RadixDropdownMenu.Item className="workflow-node-menu-item" disabled={selectedCanvasNodes.length < 2} onSelect={tidySelection}>
-                          {t("canvas.tidyUp")}
-                        </RadixDropdownMenu.Item>
-                        <RadixDropdownMenu.Item className="workflow-node-menu-item" disabled={selectedCanvasNodes.length < 1} onSelect={toggleAutoLayout}>
-                          {t("canvas.autoLayout")} · {shortcuts.autoLayout}
-                        </RadixDropdownMenu.Item>
                       </RadixDropdownMenu.Content>
                     </RadixDropdownMenu.Portal>
                   </RadixDropdownMenu.Root>
@@ -5668,7 +9219,7 @@ function App(): ReactElement {
                     <IconButton
                       className={`canvas-toolbar-button ${canvasTool === "section" ? "is-selected" : ""}`}
                       filled={false}
-                      icon="group"
+                      icon="section-frame"
                       size="lg"
                       aria-label={t("canvas.sectionTool")}
                       aria-pressed={canvasTool === "section"}
@@ -5708,45 +9259,48 @@ function App(): ReactElement {
                   </TooltipAnchor>
                 </div>
               </div>
-              <button
-                className={`workspace-resize-handle ${drawer === "markdown" ? "is-active" : ""}`}
-                type="button"
-                aria-hidden={drawer !== "markdown"}
-                aria-label={t("canvas.resizeMarkdown")}
-                disabled={drawer !== "markdown"}
-                tabIndex={drawer === "markdown" ? 0 : -1}
-                onPointerDown={startMarkdownResize}
-              />
-              <RightDrawer
-                drawer={drawer}
-                nodes={nodes}
-                edges={edges}
-                selectedNodeId={selectedNodeId}
-                markdown={markdownResult.markdown}
-                currentRunMode={selectedRunMode}
-                onSelectNode={focusCanvasNode}
-                onRunNode={runNode}
-                onRunNodeDetail={(nodeId) => {
-                  const target = nodes.find((n) => n.id === nodeId);
-                  if (target?.data.nodeKind === "viggle-remake") void runViggleRemake(nodeId);
-                  else if (target?.data.nodeKind === "pixverse-generation") void runPixverseGeneration(nodeId);
-                  else runNode(nodeId, "flow");
-                }}
-                onOpenPresets={(nodeId) => { setPresetsNodeId(nodeId); setPresetsOpen(true); }}
-                onPickMediaNode={pickMediaNodeForSelected}
-                onPickModel={pickModelForSelected}
-                modelLibrary={modelLibrary}
-                onClose={() => setDrawer(null)}
-              />
+              {canvasOverlayDrawer}
             </>
           ) : (
-            <div className="empty-workspace" aria-label={t("canvas.emptyWorkspace")}>
-              <Icon name="folder-stuffed" size={32} />
-              <p>{t("canvas.emptyWorkspace")}</p>
+            <div className="startup-blank-page" aria-label={t("startupBlank.ariaLabel")}>
+              <div className="startup-blank-content">
+                <div className="startup-blank-heading">
+                  <div className="startup-blank-mark" aria-hidden="true"><Icon name="plus-lg" size={18} /></div>
+                  <h1>{t("startupBlank.title")}</h1>
+                  <p>{t("startupBlank.description")}</p>
+                </div>
+                <div className="startup-blank-grid">
+                  {startupQuickNodes.map((item) => (
+                    <button className="startup-blank-option" key={item.kind} type="button" onClick={() => quickCreateNode(item.kind)}>
+                      <span className="startup-blank-option-icon" aria-hidden="true"><Icon name={item.icon} size={18} /></span>
+                      <span className="startup-blank-option-copy">
+                        <strong>{item.title}</strong>
+                        <small>{item.description}</small>
+                      </span>
+                      <Icon className="startup-blank-option-arrow" name="arrow-top-right-sm" size={15} />
+                    </button>
+                  ))}
+                </div>
+                <p className="startup-blank-hint">{t("startupBlank.hint")}</p>
+              </div>
             </div>
           )}
         </div>
       </section>
+      {timelineEditorNode && project ? createPortal(
+        <MultitrackEditor
+          key={timelineEditorNode.id}
+          node={timelineEditorNode}
+          connectedAttachments={timelineConnectedAttachments}
+          projectPath={project.path}
+          onClose={closeTimelineEditor}
+          onAddMedia={() => addMediaToTimelineNode(timelineEditorNode.id)}
+          onCompositionChange={(composition: TimelineComposition) => updateNodeData(timelineEditorNode.id, { timelineComposition: composition })}
+          onNodePatch={(patch) => updateNodeData(timelineEditorNode.id, patch)}
+          onExportComplete={(attachment) => handleTimelineExportComplete(timelineEditorNode.id, attachment)}
+        />,
+        document.body
+      ) : null}
       <SettingsDialog
         open={settingsOpen}
         themePreference={themePreference}
@@ -5754,13 +9308,35 @@ function App(): ReactElement {
         translucentBackground={translucentBackground}
         assistantProvider={assistantProvider}
         assistantProviderOnboardingCompleted={assistantProviderOnboardingCompleted}
+        modelCallDefaultProvider={modelCallDefaultProvider}
+        modelCallDefaultModel={modelCallDefaultModel}
+        modelCallDefaultBaseUrl={modelCallDefaultBaseUrl}
         pixverseImageDefaultModel={pixverseImageDefaultModel}
+        pixverseHiddenModels={pixverseHiddenModels}
         showTranslucentBackground={!isWindows}
         onOpenChange={handleSettingsOpenChange}
         onPreview={previewSettingsValues}
         onSave={handleSaveSettings}
       />
-      <HistoryDialog open={historyOpen} projectPath={project?.path ?? null} onOpenChange={setHistoryOpen} onRestore={restoreHistoryVersionById} />
+      <GitHubCanvasDialog
+        open={githubCanvasDialogOpen}
+        onOpenChange={setGithubCanvasDialogOpen}
+        projectPath={project?.path ?? null}
+        document={project ? toDocument(project.canvasName || project.name, nodes, edges, groups, scatterDocument?.executionMode, modelLibrary, project.canvasId, canvasViewport) : null}
+        onImported={handleGitHubCanvasImported}
+      />
+      <KeyboardShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+      <HistoryDialog
+        open={historyOpen}
+        projectPath={project?.path ?? null}
+        canvasId={project?.canvasId}
+        refreshKey={historyRefreshKey}
+        previewingVersionId={historyPreview?.id ?? null}
+        onOpenChange={handleHistoryOpenChange}
+        onPreview={previewHistoryVersionById}
+        onRestore={restoreHistoryVersionById}
+        onCreateVersion={createNamedHistoryVersion}
+      />
       <VigglePresetsDialog
         open={presetsOpen}
         currentSettings={{
@@ -5789,6 +9365,25 @@ function App(): ReactElement {
         onOpenChange={setSearchOpen}
         onOpenProject={(projectPath) => void openRecentProject(projectPath)}
       />
+      {mediaPickerTarget && project ? (
+        <MediaPicker
+          key={mediaPickerTarget.id}
+          nodes={nodes}
+          onPickMediaNode={() => undefined}
+          initialOpen
+          hideTrigger
+          onDismiss={() => setMediaPickerTargetNodeId(null)}
+          targetNodeId={mediaPickerTarget.id}
+          mediaKind={mediaPickerTarget.data.nodeKind === "image-reference" ? "image" : mediaPickerTarget.data.nodeKind === "video-reference" ? "video" : mediaPickerTarget.data.nodeKind === "audio-reference" ? "audio" : "visual"}
+          onReplaceMedia={(sourceNodeId, attachmentId) => replaceNodeMediaFromAsset(mediaPickerTarget.id, sourceNodeId, attachmentId)}
+          onUploadMedia={(files) => replaceFilesForNode(mediaPickerTarget.id, files, "upload", mediaPickerTarget.data.nodeKind === "image-reference" ? "image" : mediaPickerTarget.data.nodeKind === "video-reference" ? "video" : mediaPickerTarget.data.nodeKind === "audio-reference" ? "audio" : "visual")}
+        />
+      ) : null}
+      {viggleRunFeedback ? (
+        <ToastViewport>
+          <Toast tone={viggleRunFeedback.tone} message={viggleRunFeedback.message} onClose={() => setViggleRunFeedback(null)} />
+        </ToastViewport>
+      ) : null}
       {achievementToastQueue[0] ? (
         <AchievementToast achievement={achievementToastQueue[0]} onClose={closeAchievementToast} onView={viewAchievementToast} />
       ) : null}

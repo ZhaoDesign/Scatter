@@ -92,9 +92,9 @@ export function createTemplateReplicationDemoDocument(): ScatterDocument {
   const videoY = 1660;
 
   const targetPhoto = makeNode(
-    "image-reference", inputX, photoY, "目标写真（分析与复刻依据）",
-    "上传要复刻的目标写真。进入分析和对比；同时作为 PixVerse 生图的构图、场景与风格参考。它不会替代用户身份自拍。",
-    { mediaKind: "image" }
+    "image-reference", inputX, photoY, "图片节点",
+    "上传要复刻的目标写真。在右侧配置中开启“作为目标写真”，素材将用于反推分析和结果对比，不会作为 PixVerse 生图参考。",
+    { mediaKind: "image", mediaRole: "target" }
   );
   const selfie = makeNode(
     "image-reference", inputX, photoY + 255, "用户自拍（身份参考）",
@@ -107,9 +107,9 @@ export function createTemplateReplicationDemoDocument(): ScatterDocument {
     { mediaKind: "image" }
   );
   const targetVideo = makeNode(
-    "video-reference", inputX, videoY, "目标视频（分析与对比依据）",
-    "上传要复刻的视频。只进入分析和结果对比；不连接视频生成节点，不自动编号为 @视频1。",
-    { mediaKind: "video" }
+    "video-reference", inputX, videoY, "视频节点",
+    "上传要复刻的目标视频。在右侧配置中开启“作为目标视频”，素材将用于逐帧分析和结果对比，不会作为生成视频参考。",
+    { mediaKind: "video", mediaRole: "target" }
   );
 
   const photoAnalysis = makeNode(
@@ -136,7 +136,7 @@ export function createTemplateReplicationDemoDocument(): ScatterDocument {
 
   const photoPrompt = makeNode(
     "generic-prompt", promptX, photoY + 40, "写真提示词总编（可编辑）",
-    "汇总上游每个独立分类节点和差异修订，生成一份完整、可直接用于 PixVerse 生图的通用提示词。每个事实只写一次：画面布局、构图镜头、场景光线、全局道具和风格来自写真整体组，人物稳定身份连续性、五官发型妆容、服装鞋履配饰、体型轮廓和其他稳定特征来自各自角色组的对应分类，姿态表情手势以整体组姿态分类为准、角色组不再复述。写清参考素材职责：@图1 为用户身份，@图2 为目标写真构图/场景/风格，其他 @图N 只承担明确指定用途。身份以用户上传内容为准，不限定性别、年龄或外貌。每轮输出完整新版本供用户审阅；不要自动触发生图。",
+    "汇总上游每个独立分类节点和差异修订，生成一份完整、可直接用于 PixVerse 生图的通用提示词。每个事实只写一次：画面布局、构图镜头、场景光线、全局道具和风格来自写真整体组，人物稳定身份连续性、五官发型妆容、服装鞋履配饰、体型轮廓和其他稳定特征来自各自角色组的对应分类，姿态表情手势以整体组姿态分类为准、角色组不再复述。目标写真只用于分析与对比，不得作为生成参考或分配 @图编号。连接的用户自拍为 @图1，其他明确指定的参考素材从 @图2 开始。身份以用户上传内容为准，不限定性别、年龄或外貌。每轮输出完整新版本供用户审阅；不要自动触发生图。",
     {
       skills: ["nano-prompt-studio", "nano-prompt"],
       replicationMode: "photo",
@@ -159,7 +159,7 @@ export function createTemplateReplicationDemoDocument(): ScatterDocument {
 
   const photoGeneration = makeNode(
     "pixverse-generation", generationX, photoY + 40, "PixVerse 写真生成",
-    "选择图片生成模式、模型、画幅与其他 CLI 支持参数。连接的用户自拍负责身份；目标写真负责构图/场景/风格参考。执行前先检查提示词与素材职责。此项目为预览模式，运行被锁定。",
+    "选择图片生成模式、模型、画幅与其他 CLI 支持参数。连接的用户自拍负责身份；目标写真只用于分析和对比，不连接到本生成节点。其他参考素材从 @图2 开始。执行前先检查提示词与素材职责。此项目为预览模式，运行被锁定。",
     { pixverseMode: "image", replicationMode: "photo", replicationAnalysisNodeId: photoAnalysis.id, pixverseStatus: "idle" }
   );
   const videoGeneration = makeNode(
@@ -204,8 +204,7 @@ export function createTemplateReplicationDemoDocument(): ScatterDocument {
   };
   photoGeneration.data.referenceAssignments = {
     [selfie.id]: assignment("image", "@图1", "用户身份与外观", 0),
-    [targetPhoto.id]: assignment("image", "@图2", "目标写真构图、场景与风格", 1),
-    [extraImage.id]: assignment("image", "@图3", "可选补充参考", 2)
+    [extraImage.id]: assignment("image", "@图2", "可选补充参考", 1)
   };
   videoGeneration.data.referenceAssignments = {
     [selfie.id]: assignment("image", "@图1", "用户角色身份", 0),
@@ -235,12 +234,10 @@ export function createTemplateReplicationDemoDocument(): ScatterDocument {
     ...[photoFrame, photoRole].flatMap(({ scope, sections }) => sections.map((section) => edge(scope.id, section.id, "分类内容"))),
     ...photoSections.map((section) => edge(section.id, photoPrompt.id, "分类内容")),
     edge(selfie.id, photoPrompt.id, "身份素材"),
-    edge(targetPhoto.id, photoPrompt.id, "@图2 目标写真"),
     edge(extraImage.id, photoPrompt.id, "可选参考"),
     edge(photoPrompt.id, photoGeneration.id, "待审阅提示词"),
     edge(selfie.id, photoGeneration.id, "@图1 身份"),
-    edge(targetPhoto.id, photoGeneration.id, "@图2 目标构图参考"),
-    edge(extraImage.id, photoGeneration.id, "@图3 可选参考"),
+    edge(extraImage.id, photoGeneration.id, "@图2 可选参考"),
     edge(photoGeneration.id, photoResult.id, "生成结果"),
     edge(targetPhoto.id, photoComparison.id, "目标照片"),
     edge(photoResult.id, photoComparison.id, "生成照片"),

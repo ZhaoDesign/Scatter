@@ -1,10 +1,13 @@
-export type AttachmentKind = "image" | "video" | "file";
-export type AttachmentSource = "upload" | "drop" | "paste" | "clipboard" | "generated";
+export type AttachmentKind = "image" | "video" | "audio" | "file";
+export type AttachmentSource = "upload" | "drop" | "paste" | "clipboard" | "generated" | "eagle";
 export type RunMode = "flow" | "node";
 export type EffortLevel = "low" | "medium" | "high" | "xhigh";
 export type LanguagePreference = "zh" | "en";
 export type ThemePreference = "system" | "light" | "dark";
 export type AssistantProvider = "codex" | "claude-cli";
+export type ModelCallProvider = "codex" | "gemini" | "openai-compatible" | "anthropic";
+export type ModelCallApiProvider = Exclude<ModelCallProvider, "codex">;
+export type ModelCallReasoningEffort = "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
 export type PixverseAuthAvailability = "available" | "missing" | "error";
 
 export interface PixverseAuthStatus {
@@ -65,14 +68,99 @@ export interface PixverseCapabilitiesResult {
 
 export type PixverseGenerationParameter = PixverseCapabilityValue;
 
+export type VideoGenerationReferenceRole = "reference-image" | "reference-video" | "reference-audio" | "driving-video" | "character-image";
+
+export interface VideoGenerationReferenceSnapshot {
+  role: VideoGenerationReferenceRole;
+  alias?: string;
+  purpose?: string;
+  order?: number;
+  /** Stable graph reference used to restore this exact asset into the source node. */
+  sourceNodeId?: string;
+  sourceTitle: string;
+  /** Full attachment metadata keeps the original project asset address for retry. */
+  attachment: Attachment;
+}
+
+export interface VideoGenerationSnapshot {
+  provider: "pixverse-cli" | "viggle-remake" | "viggle-image";
+  model?: string;
+  mode: string;
+  prompt: string;
+  parameters: Record<string, PixverseCapabilityValue>;
+  promptSourceNodeId?: string;
+  promptSourceField?: "body" | "genericPromptText" | "modelOutputText" | "vigglePrompt" | "viggleImagePrompt";
+  /** Materials passed to this exact run; undefined marks snapshots saved before material tracking existed. */
+  references?: VideoGenerationReferenceSnapshot[];
+  createdAt: string;
+}
+
 export interface PixverseGenerationRequest {
   projectPath: string;
+  /** Used to route live progress back to the node that started this run. */
+  nodeId?: string;
+  /** Stable run key, also used as the PixVerse idempotency key across recovery. */
+  runId?: string;
+  canvasId?: string;
+  runNumber?: number;
+  outputTitle?: string;
+  roundLabel?: string;
+  generationSnapshot?: VideoGenerationSnapshot;
   mode: PixverseCreateMode;
   model: string;
   prompt: string;
   imagePaths: string[];
   videoPaths: string[];
+  audioPaths?: string[];
   parameters: Record<string, PixverseGenerationParameter>;
+  /** Re-fetch a submitted PixVerse task without creating a second paid task. */
+  resumeTaskIds?: string[];
+}
+
+export type PixverseGenerationPhase = "preparing" | "submitting" | "waiting" | "collecting-results";
+
+export interface PixverseTaskStatus {
+  taskId: string;
+  status: "queued" | "generating" | "completed" | "failed" | "unknown";
+  statusCode?: number;
+  /** Only populated when the PixVerse status response supplies a numeric percentage. */
+  progress?: number;
+}
+
+export interface PixverseCompletedResult {
+  taskId: string;
+  index: number;
+  attachment: Attachment;
+}
+
+/** Project-local durable state used to restore an in-flight PixVerse CLI run after a crash. */
+export interface PixverseRunRecord {
+  runId: string;
+  nodeId: string;
+  canvasId: string;
+  mode: PixverseCreateMode;
+  runNumber: number;
+  outputTitle: string;
+  roundLabel: string;
+  status: "running" | "completed" | "failed" | "submission-unknown";
+  phase?: PixverseGenerationPhase;
+  taskIds: string[];
+  taskStatuses: PixverseTaskStatus[];
+  completedResults: PixverseCompletedResult[];
+  generationSnapshot?: VideoGenerationSnapshot;
+  error?: PixverseGenerationError;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PixverseGenerationProgress {
+  nodeId?: string;
+  phase: PixverseGenerationPhase;
+  taskIds?: string[];
+  completedCount?: number;
+  totalCount?: number;
+  taskStatuses?: PixverseTaskStatus[];
+  runRecord?: PixverseRunRecord;
 }
 
 export type PixverseGenerationError =
@@ -85,12 +173,19 @@ export type PixverseGenerationError =
   | "prompt-required"
   | "reference-required"
   | "generation-failed"
-  | "download-failed";
+  | "download-failed"
+  | "result-link-missing"
+  | "generation-response-missing-id"
+  | "reference-video-review-uncertain"
+  | "reference-video-rejected";
 
 export interface PixverseGenerationResult {
   ok: boolean;
   attachments: Attachment[];
+  runRecord?: PixverseRunRecord;
   error?: PixverseGenerationError;
+  /** IDs are returned on both success and post-submit failure for safe recovery. */
+  taskIds?: string[];
 }
 
 /**
@@ -188,28 +283,184 @@ export interface GeminiImageUnderstandingResult {
   error?: GeminiImageUnderstandingErrorCode;
 }
 
+export interface ModelCallModelOption {
+  id: string;
+  displayName: string;
+  reasoningEfforts?: ModelCallReasoningEffort[];
+}
+
+export interface ModelCallCatalogRequest {
+  provider: ModelCallProvider;
+  baseUrl?: string;
+}
+
+export interface ModelCallCatalogResult {
+  models: ModelCallModelOption[];
+  error?: "key-not-configured" | "bridge-unavailable" | "invalid-base-url" | "request-failed";
+}
+
+export interface ModelCallRequest {
+  projectPath: string;
+  nodeId: string;
+  provider: ModelCallProvider;
+  model: string;
+  effort?: ModelCallReasoningEffort;
+  planMode?: boolean;
+  baseUrl?: string;
+  prompt: string;
+  skills?: string[];
+  images?: Array<{ nodeId: string; attachmentId: string }>;
+}
+
+export interface ModelCallResult {
+  ok: boolean;
+  text?: string;
+  modelUsed?: string;
+  error?: "key-not-configured" | "encryption-unavailable" | "invalid-request" | "auth-failed" | "rate-limited" | "model-unavailable" | "timeout" | "service-error" | "empty-response" | "request-failed" | "bridge-unavailable";
+  /** Safe, key-redacted provider detail for diagnosing a failed call. */
+  detail?: string;
+}
+
 export type WorkflowNodeKind =
   | "task"
+  | "model-call"
+  | "text-output"
   | "generic-prompt"
   | "replication-analysis"
   | "replication-section"
   | "replication-scope"
   | "replication-comparison"
   | "seedance-generation"
+  | "media-reference"
   | "image-reference"
   | "video-reference"
+  | "audio-reference"
   | "reference-binding"
   | "role-binding"
   | "depth-conversion"
+  | "video-frame-extract"
+  | "audio-extract"
+  | "video-processing"
+  | "video-first-frame-replace"
   | "pixverse-generation"
-  | "viggle-remake";
+  | "pixverse-image-generation"
+  | "pixverse-video-generation"
+  | "viggle-remake"
+  | "viggle-image-generation"
+  | "viggle-swap-demo"
+  | "viggle-swap-demo2"
+  | "multitrack-editor";
+
+export type TimelineTrackKind = "video" | "audio" | "text";
+
+export interface TimelineTextStyle {
+  fontSize: number;
+  color: string;
+  position: "bottom" | "center" | "top";
+}
+
+export interface TimelineClip {
+  id: string;
+  attachmentId?: string;
+  startFrame: number;
+  inFrame: number;
+  durationFrames: number;
+  volume?: number;
+  fadeInFrames?: number;
+  fadeOutFrames?: number;
+  speed?: 0.5 | 1 | 2;
+  text?: string;
+  style?: TimelineTextStyle;
+  processing?: boolean;
+  error?: string;
+}
+
+export interface TimelineTrack {
+  id: string;
+  kind: TimelineTrackKind;
+  name: string;
+  locked?: boolean;
+  muted?: boolean;
+  hidden?: boolean;
+  clips: TimelineClip[];
+}
+
+export interface TimelineTransition {
+  id: string;
+  type: "dissolve";
+  trackId: string;
+  fromClipId: string;
+  toClipId: string;
+  durationFrames: number;
+  /** Clip IDs shifted by the transition's ripple edit so removal can restore their positions. */
+  rippleShiftedClipIds?: string[];
+  rippleShiftedMarkerIds?: string[];
+}
+
+export interface TimelineMarker {
+  id: string;
+  frame: number;
+  label: string;
+}
+
+export interface TimelineComposition {
+  version: 1;
+  fps: number;
+  width: number;
+  height: number;
+  tracks: TimelineTrack[];
+  transitions?: TimelineTransition[];
+  markers?: TimelineMarker[];
+}
+
+export interface TimelineMediaInfo {
+  attachmentId: string;
+  kind: "video" | "audio";
+  durationFrames: number;
+  fps: number;
+  width?: number;
+  height?: number;
+  hasAudio?: boolean;
+  codec?: string;
+  filmstripDataUrl?: string;
+  waveform?: number[];
+  error?: string;
+}
+
+export interface TimelineMediaInfoRequest {
+  projectPath: string;
+  attachment: Attachment;
+}
+
+export interface TimelineExportRequest {
+  requestId: string;
+  projectPath: string;
+  composition: TimelineComposition;
+  attachments: Attachment[];
+  fileName: string;
+  resolution: "source" | "720p" | "1080p";
+}
+
+export interface TimelineExportProgress {
+  requestId: string;
+  progress: number;
+  status: "preparing" | "exporting" | "completed" | "error" | "cancelled";
+  message?: string;
+}
+
+export interface TimelineExportResult {
+  attachment: Attachment;
+  durationFrames: number;
+}
 
 export type ViggleEnhanceMode = "normal" | "planner" | "agent";
 export type ViggleStatus = "idle" | "running" | "completed" | "error";
+export type ViggleProgressPhase = "preparing" | "uploading" | "queued" | "generating" | "downloading" | "saving";
 export type ViggleGenerationError =
   | "key-not-configured"
   | "encryption-unavailable"
   | "invalid-request"
+  | "prompt-required"
   | "driving-video-required"
   | "character-required"
   | "driving-video-too-long"
@@ -223,23 +474,123 @@ export type ViggleGenerationError =
   | "service-error"
   | "generation-failed"
   | "download-failed"
-  | "request-failed";
+  | "request-failed"
+  | "workflow-stopped";
 
 export interface ViggleRunRecord {
-  jobId: string;
+  runId?: string;
+  jobId?: string;
   enhanceMode: ViggleEnhanceMode;
   costCredits: number;
-  status: "ready" | "failed" | "cancelled";
+  estimatedCostCredits?: number;
+  status: "running" | "ready" | "failed" | "cancelled";
   createdAt: string;
+  updatedAt?: string;
+  phase?: ViggleProgressPhase;
+  progress?: number;
+  serviceStatus?: string;
+  queuePosition?: number;
+  estimatedWaitSeconds?: number;
+  request?: Record<string, unknown>;
+  responses?: ViggleApiExchange[];
+  error?: ViggleGenerationError;
   outputNodeId?: string;
+  generationSnapshot?: VideoGenerationSnapshot;
+}
+
+export interface ViggleImageRunRecord {
+  runId: string;
+  jobId?: string;
+  status: "running" | "ready" | "failed" | "cancelled";
+  createdAt: string;
+  updatedAt?: string;
+  phase?: ViggleProgressPhase;
+  serviceStatus?: string;
+  progress?: number;
+  queuePosition?: number;
+  estimatedWaitSeconds?: number;
+  estimatedCostCredits?: number;
+  costCredits?: number;
+  request?: Record<string, unknown>;
+  responses?: ViggleApiExchange[];
+  error?: string;
+  outputNodeId?: string;
+  generationSnapshot?: VideoGenerationSnapshot;
+}
+
+export type ViggleRunKind = "remake" | "swap-demo" | "swap-demo2" | "image-generation";
+
+export interface ViggleApiExchange {
+  at: string;
+  endpoint?: string;
+  request?: Record<string, unknown>;
+  response?: Record<string, unknown>;
+  httpStatus?: number;
+}
+
+/** Passed to the main process before dispatch so the result can be written back after a renderer crash. */
+export interface ViggleRunTracking {
+  runId: string;
+  nodeId: string;
+  projectPath: string;
+  canvasId: string;
+  kind: ViggleRunKind;
+  outputNodeId: string;
+  outputNodeSeed: ScatterNode;
+  estimatedCostCredits?: number;
+  generationSnapshot?: VideoGenerationSnapshot;
+}
+
+/** Durable, project-local journal entry. It contains no API key or signed result URL. */
+export interface ViggleDurableRunRecord {
+  tracking: ViggleRunTracking;
+  stage?: ViggleSwapDemoStage;
+  /** True when Scatter adopted a job id from a canvas saved before durable run tracking existed. */
+  legacyRecovery?: boolean;
+  status: "running" | "review" | "completed" | "failed" | "stopped" | "submission-unknown";
+  createdAt: string;
+  updatedAt: string;
+  phase?: ViggleProgressPhase;
+  serviceStatus?: string;
+  progress?: number;
+  queuePosition?: number;
+  estimatedWaitSeconds?: number;
+  jobId?: string;
+  request?: Record<string, unknown>;
+  responses: ViggleApiExchange[];
+  attachment?: Attachment;
+  costCredits?: number;
+  error?: ViggleGenerationError | ViggleSwapDemoError;
+  width?: number;
+  height?: number;
+}
+
+/** Trace copied onto generated media so provenance survives node moves and canvas edits. */
+export interface ViggleGenerationTrace {
+  runId: string;
+  kind: ViggleRunKind;
+  stage?: ViggleSwapDemoStage;
+  jobId?: string;
+  status: "completed" | "failed" | "stopped" | "unknown";
+  createdAt: string;
+  completedAt?: string;
+  request?: Record<string, unknown>;
+  responses?: ViggleApiExchange[];
+  error?: string;
+  costCredits?: number;
+  width?: number;
+  height?: number;
 }
 
 export interface ViggleRemakeRequest {
   projectPath: string;
   nodeId: string;
+  tracking?: ViggleRunTracking;
   drivingVideoPath: string;
   drivingVideoDurationMs?: number;
   characterImagePaths: string[];
+  /** Scatter aliases aligned with characterImagePaths, used to map @图N to Viggle's ordered CharacterN tags. */
+  characterImageAliases?: string[];
   prompt: string;
   enhanceMode: ViggleEnhanceMode;
   watermark: boolean;
@@ -250,13 +601,161 @@ export interface ViggleRemakeResult {
   jobId?: string;
   costCredits?: number;
   attachments: Attachment[];
+  requestSnapshot?: Record<string, unknown>;
+  responseSnapshot?: Record<string, unknown>;
+  runRecord?: ViggleDurableRunRecord;
   error?: ViggleGenerationError;
+}
+
+export interface ViggleRemakeProgress {
+  nodeId: string;
+  phase: ViggleProgressPhase;
+  runId?: string;
+  jobId?: string;
+  serviceStatus?: string;
+  queuePosition?: number;
+  estimatedWaitSeconds?: number;
+  progress?: number;
+  requestSnapshot?: Record<string, unknown>;
+  responseSnapshot?: Record<string, unknown>;
+}
+
+export type ViggleImageAspectRatio = "1:1" | "16:9" | "9:16" | "4:3" | "3:4" | "3:2" | "2:3";
+
+export interface ViggleImageGenerationRequest {
+  projectPath: string;
+  nodeId: string;
+  tracking?: ViggleRunTracking;
+  prompt: string;
+  referenceImagePaths: string[];
+  aspectRatio: ViggleImageAspectRatio;
+  resolution: "1K" | "2K";
+}
+
+export interface ViggleImageGenerationResult {
+  ok: boolean;
+  jobId?: string;
+  costCredits?: number;
+  attachment?: Attachment;
+  width?: number;
+  height?: number;
+  requestSnapshot?: Record<string, unknown>;
+  responseSnapshot?: Record<string, unknown>;
+  runRecord?: ViggleDurableRunRecord;
+  error?: ViggleSwapDemoError;
+}
+
+export interface ViggleImageGenerationProgress {
+  nodeId: string;
+  phase: ViggleProgressPhase;
+  runId?: string;
+  jobId?: string;
+  serviceStatus?: string;
+  queuePosition?: number;
+  estimatedWaitSeconds?: number;
+  progress?: number;
+  requestSnapshot?: Record<string, unknown>;
+  responseSnapshot?: Record<string, unknown>;
 }
 
 export interface ViggleCreditsResult {
   ok: boolean;
   balance?: number;
   error?: ViggleGenerationError;
+}
+
+export type ViggleSwapDemoStage = "three-view" | "source-frame" | "replaced-frame" | "animate";
+export type ViggleSwapDemoStatus = "idle" | "running" | "review" | "stopped" | "completed" | "error";
+export type ViggleSwapDemoPhase = "preparing" | "uploading" | "queued" | "generating" | "downloading" | "saving";
+export type ViggleSwapDemoError =
+  | "key-not-configured"
+  | "encryption-unavailable"
+  | "invalid-request"
+  | "prompt-required"
+  | "image-required"
+  | "too-many-images"
+  | "video-required"
+  | "file-too-large"
+  | "auth-failed"
+  | "insufficient-credits"
+  | "rate-limited"
+  | "timeout"
+  | "service-error"
+  | "generation-failed"
+  | "download-failed"
+  | "request-failed"
+  | "workflow-stopped";
+
+export interface ViggleSwapDemoRequest {
+  projectPath: string;
+  nodeId: string;
+  stage: ViggleSwapDemoStage;
+  tracking?: ViggleRunTracking;
+  runKind?: "swap-demo" | "swap-demo2";
+  prompt?: string;
+  personImagePath?: string;
+  sourceVideoPath?: string;
+  threeViewImagePath?: string;
+  sourceFramePath?: string;
+  replacedFramePath?: string;
+  sourceVideoDurationMs?: number;
+  sourceFrameWidth?: number;
+  sourceFrameHeight?: number;
+  enhanceMode?: ViggleEnhanceMode;
+  watermark?: boolean;
+}
+
+export interface ViggleSwapDemoStopRequest {
+  projectPath: string;
+  nodeId: string;
+}
+
+export interface ViggleSwapDemoResult {
+  ok: boolean;
+  stage: ViggleSwapDemoStage;
+  attachment?: Attachment;
+  jobId?: string;
+  costCredits?: number;
+  width?: number;
+  height?: number;
+  requestSnapshot?: Record<string, unknown>;
+  responseSnapshot?: Record<string, unknown>;
+  runRecord?: ViggleDurableRunRecord;
+  error?: ViggleSwapDemoError;
+}
+
+export interface ViggleSwapDemoProgress {
+  nodeId: string;
+  stage: ViggleSwapDemoStage;
+  phase: ViggleSwapDemoPhase;
+  runId?: string;
+  jobId?: string;
+  serviceStatus?: string;
+  progress?: number;
+  queuePosition?: number;
+  estimatedWaitSeconds?: number;
+  requestSnapshot?: Record<string, unknown>;
+  responseSnapshot?: Record<string, unknown>;
+}
+
+export interface ViggleSwapDemoStageRecord {
+  runId?: string;
+  stage: ViggleSwapDemoStage;
+  status: "running" | "ready" | "failed";
+  phase?: ViggleSwapDemoPhase;
+  serviceStatus?: string;
+  progress?: number;
+  queuePosition?: number;
+  estimatedWaitSeconds?: number;
+  prompt?: string;
+  jobId?: string;
+  costCredits?: number;
+  request?: Record<string, unknown>;
+  response?: Record<string, unknown>;
+  responses?: ViggleApiExchange[];
+  outputNodeId?: string;
+  createdAt: string;
+  error?: ViggleSwapDemoError;
 }
 
 /** Presence metadata only. The key itself is never exposed to the renderer. */
@@ -292,6 +791,8 @@ export type PixversePresetSettings = {
 export interface HistoryVersion {
   id: string;
   label: string;
+  kind?: "autosave" | "manual";
+  canvasId?: string;
   createdAt: string;
   nodeCount: number;
   edgeCount: number;
@@ -313,6 +814,9 @@ export interface ModelLibraryItem {
   storedPath: string;
   relativePath: string;
   fileUrl: string;
+  remoteUrl?: string;
+  remoteProvider?: "pixverse" | "viggle";
+  remoteAssetId?: string;
   originalName: string;
   mime: string;
   size: number;
@@ -321,7 +825,7 @@ export interface ModelLibraryItem {
 
 export interface GeneratedResultItem {
   id: string;
-  kind: "image" | "video";
+  kind: "image" | "video" | "audio";
   attachment: Attachment;
   nodeId: string;
   nodeTitle: string;
@@ -348,6 +852,8 @@ export type DepthResolution = "original" | "480p" | "720p" | "1080p";
 export type DepthModel = "small" | "base" | "large";
 export type DepthModelPrecision = "fp16" | "q8";
 export type DepthConversionStatus = "idle" | "preparing" | "converting" | "cpu-fallback" | "completed" | "error";
+export type VideoFrameExtractionStatus = "idle" | "extracting" | "completed" | "error";
+export type AudioExtractionStatus = "idle" | "extracting" | "completed" | "error";
 
 /**
  * Per-task allocation of a connected image/video material node. Keyed by the
@@ -399,7 +905,12 @@ export interface AppSettings {
   translucentBackground: boolean;
   assistantProvider: AssistantProvider;
   assistantProviderOnboardingCompleted: boolean;
+  modelCallDefaultProvider: ModelCallProvider;
+  modelCallDefaultModel: string;
+  modelCallDefaultBaseUrl: string;
   pixverseImageDefaultModel: string;
+  /** PixVerse CLI model IDs omitted from node model selectors. */
+  pixverseHiddenModels: string[];
 }
 
 export const defaultAppSettings = {
@@ -408,7 +919,11 @@ export const defaultAppSettings = {
   translucentBackground: true,
   assistantProvider: "codex",
   assistantProviderOnboardingCompleted: false,
-  pixverseImageDefaultModel: "gemini-nano-banana-2.1"
+  modelCallDefaultProvider: "codex",
+  modelCallDefaultModel: "",
+  modelCallDefaultBaseUrl: "",
+  pixverseImageDefaultModel: "gemini-nano-banana-2.1",
+  pixverseHiddenModels: []
 } satisfies AppSettings;
 
 export interface AchievementState {
@@ -425,8 +940,22 @@ export const defaultAchievementState = {
 
 export interface ScatterProjectInfo {
   missing?: boolean;
+  /** Canvases stored in Scatter's private workspace, without a user project folder. */
+  isStandalone?: boolean;
   name: string;
   path: string;
+  updatedAt: string;
+  /** Project folder may contain many independent infinite canvases. */
+  canvases?: ScatterCanvasInfo[];
+  activeCanvasId?: string;
+  /** Present only for the canvas currently open in the workspace. */
+  canvasId?: string;
+  canvasName?: string;
+}
+
+export interface ScatterCanvasInfo {
+  id: string;
+  name: string;
   updatedAt: string;
 }
 
@@ -438,10 +967,22 @@ export interface Attachment {
   storedPath: string;
   relativePath: string;
   fileUrl: string;
+  /** The file remains at its original local path instead of being copied into project assets. */
+  externalPath?: boolean;
+  remoteUrl?: string;
+  remoteProvider?: "pixverse" | "viggle";
+  remoteAssetId?: string;
   mime: string;
   size: number;
   /** Duration read from the local video metadata after the preview loads. */
   durationMs?: number;
+  /** Original Eagle metadata retained when the asset is imported from Eagle. */
+  eagleItemId?: string;
+  eagleLibraryName?: string;
+  eagleTags?: string[];
+  eagleFolderIds?: string[];
+  eagleFolderNames?: string[];
+  eagleAnnotation?: string;
   createdAt: string;
 }
 
@@ -450,21 +991,59 @@ export interface AttachmentInput {
   mime?: string;
   source: AttachmentSource;
   path?: string;
+  /** Keep a dropped local file at its original path and reference it in place. */
+  linkToSource?: boolean;
   bookmark?: string;
   bytes?: ArrayBuffer;
+  eagleItemId?: string;
+  eagleLibraryName?: string;
+  eagleTags?: string[];
+  eagleFolderIds?: string[];
+  eagleFolderNames?: string[];
+  eagleAnnotation?: string;
+}
+
+export interface EagleBridgeStatus {
+  installed: boolean;
+  connected: boolean;
+  apiConnected?: boolean;
+  restartRequired: boolean;
+  selectedCount: number;
+  libraryName?: string;
+}
+
+export interface EagleFolder {
+  id: string;
+  name: string;
+  parent?: string;
+  children?: EagleFolder[];
+}
+
+export interface EagleSaveRequest {
+  projectPath: string;
+  storedPath?: string;
+  externalPath?: boolean;
+  remoteUrl?: string;
+  originalName: string;
+  mime?: string;
+  folderId?: string;
+  tags?: string[];
+  annotation?: string;
 }
 
 export interface DepthConversionRequest {
   requestId?: string;
   projectPath: string;
   inputPath: string;
+  inputName?: string;
+  /** Omitted by older clients; inferred from the filename when absent. */
+  inputKind?: "image" | "video";
   model: DepthModel;
   modelPrecision?: DepthModelPrecision;
   processingMode: DepthProcessingMode;
   resolution: DepthResolution;
   temporalSmoothing: number;
   invert: boolean;
-  preserveAudio: boolean;
 }
 
 export interface DepthConversionProgress {
@@ -489,6 +1068,79 @@ export interface DepthConversionResult {
   backend: "coreml" | "cpu";
 }
 
+export interface VideoFrameExtractionRequest {
+  projectPath: string;
+  inputPath: string;
+  inputName?: string;
+}
+
+export interface VideoFrameExtractionResult {
+  attachment: Attachment;
+  width: number;
+  height: number;
+}
+
+export interface AudioExtractionRequest {
+  projectPath: string;
+  inputPath: string;
+  inputName?: string;
+}
+
+export interface AudioExtractionResult {
+  attachment: Attachment;
+  durationMs?: number;
+}
+
+export type VideoCompressionQuality = "high" | "medium" | "small";
+export type VideoProcessingStatus = "idle" | "processing" | "completed" | "error";
+
+export type VideoFirstFrameReplaceStatus = "idle" | "replacing" | "completed" | "error";
+
+export interface VideoFirstFrameReplaceRequest {
+  projectPath: string;
+  imagePath: string;
+  imageName?: string;
+  endImagePath?: string;
+  endImageName?: string;
+  videoPath: string;
+  videoName?: string;
+  replaceAtSeconds?: number;
+  replaceEndFrame?: boolean;
+}
+
+export interface VideoFirstFrameReplaceResult {
+  video: Attachment;
+}
+
+export interface VideoProcessingRequest {
+  projectPath: string;
+  inputPath: string;
+  inputName?: string;
+  outputVideo: boolean;
+  outputCover: boolean;
+  compressCover: boolean;
+  width: number;
+  height: number;
+  quality: VideoCompressionQuality;
+}
+
+export interface VideoProcessingResult {
+  video?: Attachment;
+  cover?: Attachment;
+  coverWidth?: number;
+  coverHeight?: number;
+}
+
+export interface StripVideoAudioRequest {
+  projectPath: string;
+  inputPath: string;
+  inputName?: string;
+}
+
+export interface StripVideoAudioResult {
+  attachment: Attachment;
+}
+
 export interface ScatterNodeData extends Record<string, unknown> {
   /** `task` keeps the original Scatter node schema; other values are workflow cards. */
   nodeKind?: WorkflowNodeKind;
@@ -501,6 +1153,19 @@ export interface ScatterNodeData extends Record<string, unknown> {
   lastRunAt?: string;
   /** Codex Skill names applied to this task node. */
   skills?: string[];
+  /** Model call configuration and result; secret keys stay in the main process. */
+  modelProvider?: ModelCallProvider;
+  modelName?: string;
+  modelEffort?: ModelCallReasoningEffort;
+  modelApiBaseUrl?: string;
+  modelStatus?: "idle" | "running" | "completed" | "error";
+  modelOutputText?: string;
+  /** Canvas node that displays this model call's persisted result. */
+  modelOutputNodeId?: string;
+  /** Source model-call node for a dedicated text output node. */
+  textOutputSourceNodeId?: string;
+  modelError?: string;
+  modelErrorDetail?: string;
   /** Editable reusable Seedance prompt generated by a generic-prompt node. */
   genericPromptText?: string;
   genericPromptStatus?: "idle" | "generating" | "ready" | "error";
@@ -528,7 +1193,9 @@ export interface ScatterNodeData extends Record<string, unknown> {
   replicationDifferences?: ReplicationDifference[];
   replicationSupplement?: string;
   /** Media nodes accept only the declared media kind. */
-  mediaKind?: "image" | "video";
+  mediaKind?: "image" | "video" | "audio";
+  /** Shared media nodes can be marked as a target asset or a generation reference. */
+  mediaRole?: "target" | "reference";
   referenceFields?: Partial<Record<ReferenceFieldId, string>>;
   referenceFieldSources?: Partial<Record<ReferenceFieldId, string[]>>;
   depthProcessingMode?: DepthProcessingMode;
@@ -536,11 +1203,43 @@ export interface ScatterNodeData extends Record<string, unknown> {
   depthResolution?: DepthResolution;
   temporalSmoothing?: number;
   invertDepth?: boolean;
-  preserveAudio?: boolean;
   depthStatus?: DepthConversionStatus;
   depthProgress?: number;
   depthError?: string;
   depthOutputNodeId?: string;
+  depthOutputKind?: "image" | "video";
+  videoFrameExtractionStatus?: VideoFrameExtractionStatus;
+  videoFrameExtractionError?: string;
+  videoFrameExtractionOutputNodeId?: string;
+  audioExtractionStatus?: AudioExtractionStatus;
+  audioExtractionError?: string;
+  audioExtractionOutputNodeId?: string;
+  videoProcessingStatus?: VideoProcessingStatus;
+  videoProcessingError?: string;
+  videoProcessingOutputVideo?: boolean;
+  videoProcessingOutputCover?: boolean;
+  videoProcessingCompressCover?: boolean;
+  videoProcessingWidth?: number;
+  videoProcessingHeight?: number;
+  videoProcessingQuality?: VideoCompressionQuality;
+  videoProcessingVideoOutputNodeId?: string;
+  videoProcessingCoverOutputNodeId?: string;
+  /** Video media nodes can swap to a silent derivative while retaining the original. */
+  videoAudioEnabled?: boolean;
+  videoAudioOriginalAttachments?: Attachment[];
+  videoAudioMutedAttachmentIds?: string[];
+  videoFirstFrameReplaceStatus?: VideoFirstFrameReplaceStatus;
+  videoFirstFrameReplaceError?: string;
+  videoFirstFrameReplaceOutputNodeId?: string;
+  videoFirstFrameReplaceAtSeconds?: number;
+  videoFirstFrameReplaceEndFrame?: boolean;
+  videoFirstFrameReplaceImageOrder?: string[];
+  /** Frame-accurate local multitrack composition stored with its editor node. */
+  timelineComposition?: TimelineComposition;
+  timelineStatus?: "idle" | "exporting" | "completed" | "error";
+  timelineProgress?: number;
+  timelineError?: string;
+  timelineOutputNodeId?: string;
   pixverseMode?: "image" | "video";
   pixverseVideoMethod?: "create" | "reference";
   pixverseModel?: string;
@@ -548,6 +1247,16 @@ export interface ScatterNodeData extends Record<string, unknown> {
   pixverseSettings?: Record<string, PixverseGenerationParameter>;
   pixverseStatus?: "idle" | "running" | "completed" | "error";
   pixverseError?: PixverseGenerationError;
+  pixverseProgress?: PixverseGenerationPhase;
+  pixverseRunStartedAt?: number;
+  pixverseCompletedCount?: number;
+  pixverseTotalCount?: number;
+  pixverseTaskIds?: string[];
+  pixverseTaskStatuses?: PixverseTaskStatus[];
+  pixverseActiveRunId?: string;
+  pixversePendingRunNumber?: number;
+  pixverseRecoveryMode?: PixverseCreateMode;
+  pixverseRecoverySnapshot?: VideoGenerationSnapshot;
   pixverseOutputNodeId?: string;
   /** Number of successful PixVerse runs retained by this generation node. */
   pixverseRunCount?: number;
@@ -555,21 +1264,77 @@ export interface ScatterNodeData extends Record<string, unknown> {
   pixverseGenerationNodeId?: string;
   pixverseRunNumber?: number;
   pixverseResultIndex?: number;
+  /** Immutable prompt, settings, and reference materials submitted for this media result. */
+  generationSnapshot?: VideoGenerationSnapshot;
   /** Viggle Remake generation node state. */
   viggleEnhanceMode?: ViggleEnhanceMode;
   vigglePrompt?: string;
   viggleWatermark?: boolean;
   viggleStatus?: ViggleStatus;
+  viggleProgressPhase?: ViggleProgressPhase;
+  viggleProgressPercent?: number;
+  viggleRunStartedAt?: number;
+  viggleEstimatedCostCredits?: number;
+  viggleServiceStatus?: string;
+  viggleQueuePosition?: number;
+  viggleEstimatedWaitSeconds?: number;
   viggleError?: ViggleGenerationError;
   viggleJobId?: string;
   viggleOutputNodeId?: string;
   viggleRunCount?: number;
   viggleCostCredits?: number;
   viggleRunHistory?: ViggleRunRecord[];
+  /** Standalone Viggle Image node configuration and durable per-run history. */
+  viggleImagePrompt?: string;
+  viggleImageAspectRatio?: ViggleImageAspectRatio;
+  viggleImageResolution?: "1K" | "2K";
+  viggleImageStatus?: ViggleStatus;
+  viggleImageProgressPhase?: ViggleProgressPhase;
+  viggleImageProgressPercent?: number;
+  viggleImageRunStartedAt?: number;
+  viggleImageServiceStatus?: string;
+  viggleImageQueuePosition?: number;
+  viggleImageEstimatedWaitSeconds?: number;
+  viggleImageEstimatedCostCredits?: number;
+  viggleImageError?: ViggleSwapDemoError;
+  viggleImageJobId?: string;
+  viggleImageOutputNodeId?: string;
+  viggleImageRunCount?: number;
+  viggleImageActiveRunId?: string;
+  viggleImageRunHistory?: ViggleImageRunRecord[];
+  viggleSwapDemoStatus?: ViggleSwapDemoStatus;
+  viggleSwapDemoStage?: ViggleSwapDemoStage;
+  viggleSwapDemoPhase?: ViggleSwapDemoPhase;
+  viggleSwapDemoPercent?: number;
+  viggleSwapDemoJobId?: string;
+  viggleSwapDemoError?: ViggleSwapDemoError;
+  viggleSwapDemoEnhanceMode?: ViggleEnhanceMode;
+  viggleSwapDemoAnimatePrompt?: string;
+  viggleSwapDemoWatermark?: boolean;
+  viggleSwapDemoStopRequested?: boolean;
+  viggleSwapDemoFrameWidth?: number;
+  viggleSwapDemoFrameHeight?: number;
+  viggleSwapDemoArtifacts?: Partial<Record<ViggleSwapDemoStage, { outputNodeId: string; attachmentId: string; storedPath: string; jobId?: string; costCredits?: number }>>;
+  viggleSwapDemoRecords?: ViggleSwapDemoStageRecord[];
+  /** Direct character swap from a prepared replacement frame and driving video. */
+  viggleSwapDemo2Status?: ViggleStatus;
+  viggleSwapDemo2Phase?: ViggleSwapDemoPhase;
+  viggleSwapDemo2Percent?: number;
+  viggleSwapDemo2Prompt?: string;
+  viggleSwapDemo2JobId?: string;
+  viggleSwapDemo2Error?: ViggleSwapDemoError;
+  viggleSwapDemo2EnhanceMode?: ViggleEnhanceMode;
+  viggleSwapDemo2Watermark?: boolean;
+  viggleSwapDemo2OutputNodeId?: string;
+  viggleSwapDemo2RequestSnapshot?: Record<string, unknown>;
+  viggleSwapDemo2ResponseSnapshot?: Record<string, unknown>;
+  viggleSwapDemo2Record?: ViggleSwapDemoStageRecord;
   /** Result media nodes keep their originating Viggle generation and iteration. */
   viggleGenerationNodeId?: string;
   viggleRunNumber?: number;
   viggleResultIndex?: number;
+  viggleTrace?: ViggleGenerationTrace;
+  viggleActiveRunId?: string;
   /**
    * Task-node-only: reference material allocations keyed by the connected
    * image/video node id. Each task owns its own aliases, order and purpose.
@@ -633,8 +1398,9 @@ export interface ScatterEdge {
  * Their independent canvas-space bounds are persisted so users can draw, resize,
  * and move sections without changing their screen-sized title and handles.
  */
-export type CanvasGroupLayoutAxis = "horizontal" | "vertical";
+export type CanvasGroupLayoutAxis = "horizontal" | "vertical" | "grid";
 export type CanvasGroupCrossAlignment = "start" | "center" | "end";
+export type CanvasGroupSizing = "fixed" | "hug";
 
 /** Four-way padding around the auto-layout content block, in canvas px. */
 export interface CanvasGroupPadding {
@@ -656,10 +1422,20 @@ export interface CanvasGroupLayout {
   axis: CanvasGroupLayoutAxis;
   /** Gap between children along the main axis, in canvas px. */
   gap: number;
+  /** Independent horizontal and vertical spacing; gap remains the legacy fallback. */
+  gapX?: number;
+  gapY?: number;
+  /** Number of columns in grid flow; rows are derived from the child count. */
+  gridColumns?: number;
+  widthSizing?: CanvasGroupSizing;
+  heightSizing?: CanvasGroupSizing;
   /** Four-way padding between the frame edge and the content block. */
   padding: CanvasGroupPadding;
   /** Cross-axis alignment of the content block. */
   alignment: CanvasGroupCrossAlignment;
+  /** Figma-style two-axis alignment, with alignment retained for old canvases. */
+  alignX?: CanvasGroupCrossAlignment;
+  alignY?: CanvasGroupCrossAlignment;
   /**
    * Stable order of direct member node ids along the main axis. Recomputed
    * predictably on child drag; survives save/reload.
@@ -682,11 +1458,28 @@ export interface CanvasGroup {
    * with no live layout. Distinct from one-shot Align / Distribute / Tidy up.
    */
   layout?: CanvasGroupLayout;
+  /** Optional Figma-like visual styling. Older canvases use the defaults. */
+  appearance?: CanvasGroupAppearance;
+}
+
+export interface CanvasGroupAppearance {
+  opacity: number;
+  radius: number;
+  cornerRadii?: { topLeft: number; topRight: number; bottomRight: number; bottomLeft: number };
+  fill: string;
+  fillOpacity: number;
+  fillVisible?: boolean;
+  stroke: string;
+  strokeWidth: number;
+  strokeVisible?: boolean;
+  clipContent?: boolean;
 }
 
 export interface ScatterDocument {
   version: 1;
   projectName: string;
+  /** Stable identifier for this canvas within its project folder. */
+  canvasId?: string;
   updatedAt: string;
   viewport: { x: number; y: number; zoom: number };
   nodes: ScatterNode[];
@@ -702,6 +1495,32 @@ export interface ScatterDocument {
 export interface OpenProjectResult {
   project: ScatterProjectInfo;
   document: ScatterDocument;
+}
+
+export type GitHubCanvasError =
+  | "key-not-configured"
+  | "encryption-unavailable"
+  | "invalid-key"
+  | "invalid-link"
+  | "not-found"
+  | "permission-denied"
+  | "rate-limited"
+  | "too-large"
+  | "invalid-canvas"
+  | "request-failed";
+
+export interface GitHubCanvasShareResult {
+  ok: boolean;
+  url?: string;
+  omittedLocalMedia: number;
+  error?: GitHubCanvasError;
+}
+
+export interface GitHubCanvasImportResult {
+  ok: boolean;
+  opened?: OpenProjectResult;
+  omittedLocalMedia: number;
+  error?: GitHubCanvasError;
 }
 
 export interface AssistantRunInput {

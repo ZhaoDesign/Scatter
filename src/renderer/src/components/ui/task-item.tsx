@@ -44,18 +44,20 @@ export function TaskItem({
         <span className="kit-task-item-meta">{meta || (flow ? t("drawer.nodeCount", { count: nodeCount }) : t("drawer.canSend"))}</span>
       </span>
       <span className="kit-task-item-actions">
-        <TooltipAnchor label={t("topbar.runCurrentTask")}>
-          <span
-            className={cn("kit-task-item-action", !canRun && "is-disabled")}
-            role="button"
-            tabIndex={-1}
-            aria-disabled={!canRun}
-            aria-label={t("topbar.runCurrentTask")}
-            onClick={(event) => handleAction(event, onPlay, !canRun)}
-          >
-            <Icon name="play" size={16} />
-          </span>
-        </TooltipAnchor>
+        {onPlay ? (
+          <TooltipAnchor label={t("topbar.runCurrentTask")}>
+            <span
+              className={cn("kit-task-item-action", !canRun && "is-disabled")}
+              role="button"
+              tabIndex={-1}
+              aria-disabled={!canRun}
+              aria-label={t("topbar.runCurrentTask")}
+              onClick={(event) => handleAction(event, onPlay, !canRun)}
+            >
+              <Icon name="play" size={16} />
+            </span>
+          </TooltipAnchor>
+        ) : null}
         <TooltipAnchor label={t("canvas.fit")} align="end">
           <span className="kit-task-item-action" role="button" tabIndex={-1} aria-label={t("canvas.fit")} onClick={(event) => handleAction(event, onLocate)}>
             <Icon name="map-pin" size={16} />

@@ -1,230 +1,134 @@
-import React from 'react';
-import type { CanvasGroupLayout } from '../../../shared/types';
+import type { ReactElement } from "react";
+import type { CanvasGroupLayout, CanvasGroupLayoutAxis, CanvasGroupCrossAlignment } from "../../../shared/types";
+import { useI18n } from "../lib/i18n";
 
 export interface CanvasGroupLayoutControlsProps {
-  /** 当前布局参数（受控） */
   layout: CanvasGroupLayout;
-  /** 布局参数变更时回调，仅携带发生变化的字段 */
   onChange: (patch: Partial<CanvasGroupLayout>) => void;
 }
 
-type PaddingSide = keyof CanvasGroupLayout['padding']; // 'top' | 'right' | 'bottom' | 'left'
-
-const AXIS_OPTIONS: { value: CanvasGroupLayout['axis']; label: string }[] = [
-  { value: 'horizontal', label: '横向' },
-  { value: 'vertical', label: '纵向' },
+const flows: Array<{ axis: CanvasGroupLayoutAxis; glyph: string; labelKey: string }> = [
+  { axis: "vertical", glyph: "↕", labelKey: "canvas.flowVertical" },
+  { axis: "horizontal", glyph: "↔", labelKey: "canvas.flowHorizontal" },
+  { axis: "grid", glyph: "▦", labelKey: "canvas.flowGrid" }
 ];
 
-const ALIGNMENT_OPTIONS: { value: CanvasGroupLayout['alignment']; label: string }[] = [
-  { value: 'start', label: '前对齐' },
-  { value: 'center', label: '居中' },
-  { value: 'end', label: '后对齐' },
-];
+const paddingKeys = ["top", "right", "bottom", "left"] as const;
 
-const PADDING_FIELDS: { key: PaddingSide; label: string; min: number; max: number }[] = [
-  { key: 'top', label: '上', min: 0, max: 1200 },
-  { key: 'right', label: '右', min: 0, max: 1200 },
-  { key: 'bottom', label: '下', min: 0, max: 1200 },
-  { key: 'left', label: '左', min: 0, max: 1200 },
-];
-
-const GAP_MIN = 0;
-const GAP_MAX = 800;
-
-function clampInt(value: number, min: number, max: number): number {
-  if (!Number.isFinite(value)) return min;
-  return Math.min(max, Math.max(min, Math.round(value)));
+function clamp(value: number, max = 1200): number {
+  return Math.min(max, Math.max(0, Math.round(Number.isFinite(value) ? value : 0)));
 }
 
-/**
- * 画布组布局参数编辑控件。
- * 仅负责纯参数编辑：不接 store / canvas、不触发重排、无副作用。
- * 所有 hooks（如有）均位于任何条件 return 之前。
- */
-export function CanvasGroupLayoutControls({
-  layout,
-  onChange,
-}: CanvasGroupLayoutControlsProps) {
-  const handleNumber = (field: 'gap' | PaddingSide, value: number) => {
-    if (field === 'gap') {
-      onChange({ gap: clampInt(value, GAP_MIN, GAP_MAX) });
-      return;
-    }
-    // 单边 padding：复制整个 padding 对象，只更新该边；绝不修改/清空 childOrder。
-    onChange({
-      padding: { ...layout.padding, [field]: clampInt(value, 0, 1200) },
-    });
-  };
-
-  const onRawNumber = (field: 'gap' | PaddingSide, raw: string) => {
-    // 空串：写回当前值，保证受控输入不卡死，也不产生非法 patch。
-    if (raw.trim() === '') {
-      handleNumber(field, field === 'gap' ? layout.gap : layout.padding[field]);
-      return;
-    }
-    const n = Number(raw);
-    if (!Number.isFinite(n)) return;
-    handleNumber(field, n);
-  };
-
-  const setAxis = (axis: CanvasGroupLayout['axis']) => onChange({ axis });
-
-  const setAlignment = (alignment: CanvasGroupLayout['alignment']) =>
-    onChange({ alignment });
+export function CanvasGroupLayoutControls({ layout, onChange }: CanvasGroupLayoutControlsProps): ReactElement {
+  const { t } = useI18n();
+  const alignX = layout.alignX ?? (layout.axis === "vertical" ? layout.alignment : "start");
+  const alignY = layout.alignY ?? (layout.axis === "horizontal" ? layout.alignment : "start");
+  const gridColumns = Math.max(1, Math.min(50, Math.round(layout.gridColumns || 2)));
 
   return (
-    <div
-      className="canvas-group-layout-controls"
-      role="group"
-      aria-label="画布组布局设置"
-      style={base.container}
-    >
-      {/* 方向（axis） */}
-      <div style={base.row}>
-        <span style={base.rowLabel}>方向</span>
-        <div role="group" aria-label="方向切换" style={base.segGroup}>
-          {AXIS_OPTIONS.map((opt) => (
+    <div className="canvas-group-layout-controls">
+      <div className="canvas-group-layout-block">
+        <span className="canvas-group-layout-label">{t("canvas.flow")}</span>
+        <div className="canvas-group-flow-options" role="group" aria-label={t("canvas.flow")}>
+          {flows.map((flow) => (
             <button
-              key={opt.value}
+              key={flow.axis}
+              className={`canvas-group-flow-option ${layout.axis === flow.axis ? "is-active" : ""}`}
               type="button"
-              aria-pressed={layout.axis === opt.value}
-              onClick={() => setAxis(opt.value)}
-              style={seg(opt.value === layout.axis)}
+              aria-label={t(flow.labelKey as "canvas.flowVertical")}
+              aria-pressed={layout.axis === flow.axis}
+              onClick={() => onChange({ axis: flow.axis })}
             >
-              {opt.label}
+              <span aria-hidden="true">{flow.glyph}</span>
             </button>
           ))}
         </div>
       </div>
 
-      {/* 主轴间距（gap） */}
-      <label style={base.row} htmlFor="cgl-gap">
-        <span style={base.rowLabel}>主轴间距</span>
-        <input
-          id="cgl-gap"
-          type="number"
-          inputMode="numeric"
-          min={GAP_MIN}
-          max={GAP_MAX}
-          step={1}
-          value={layout.gap}
-          onChange={(e) => onRawNumber('gap', e.target.value)}
-          style={base.numInput}
-        />
-      </label>
+      {layout.axis === "grid" ? (
+        <label className="canvas-group-layout-field">
+          <span>{t("canvas.gridColumns")}</span>
+          <input
+            type="number"
+            min="1"
+            max="50"
+            value={gridColumns}
+            onChange={(event) => onChange({ gridColumns: clamp(Number(event.currentTarget.value), 50) || 1 })}
+          />
+        </label>
+      ) : null}
 
-      {/* 四边内边距（padding） */}
-      <div style={base.padGrid}>
-        {PADDING_FIELDS.map((f) => (
-          <label key={f.key} style={base.padCell} htmlFor={`cgl-pad-${f.key}`}>
-            <span style={base.padLabel}>{f.label}</span>
-            <input
-              id={`cgl-pad-${f.key}`}
-              type="number"
-              inputMode="numeric"
-              min={f.min}
-              max={f.max}
-              step={1}
-              value={layout.padding[f.key]}
-              onChange={(e) => onRawNumber(f.key, e.target.value)}
-              style={base.numInput}
-            />
-          </label>
-        ))}
+      <div className="canvas-group-layout-two-column">
+        <div className="canvas-group-layout-block">
+          <span className="canvas-group-layout-label">{t("canvas.alignment")}</span>
+          <div className="canvas-group-alignment-grid" role="group" aria-label={t("canvas.alignment")}>
+            {(["start", "center", "end"] as CanvasGroupCrossAlignment[]).flatMap((y) =>
+              (["start", "center", "end"] as CanvasGroupCrossAlignment[]).map((x) => {
+                const active = alignX === x && alignY === y;
+                return (
+                  <button
+                    key={`${x}-${y}`}
+                    type="button"
+                    className={`canvas-group-alignment-option ${active ? "is-active" : ""}`}
+                    aria-label={t("canvas.alignmentPosition", { x: t(`canvas.align.${x}` as "canvas.align.start"), y: t(`canvas.align.${y}` as "canvas.align.start") })}
+                    aria-pressed={active}
+                    onClick={() => onChange({ alignX: x, alignY: y })}
+                  >
+                    <span aria-hidden="true" />
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        <div className="canvas-group-layout-block">
+          <span className="canvas-group-layout-label">{t("canvas.spacing")}</span>
+          <div className="canvas-group-layout-fields">
+            <label className="canvas-group-layout-field is-compact" title={t("canvas.horizontalSpacing")}>
+              <span aria-label={t("canvas.horizontalSpacing")}>↔</span>
+              <input
+                aria-label={t("canvas.horizontalSpacing")}
+                type="number"
+                min="0"
+                max="800"
+                value={layout.gapX ?? layout.gap}
+                onChange={(event) => onChange({ gapX: clamp(Number(event.currentTarget.value), 800) })}
+              />
+            </label>
+            <label className="canvas-group-layout-field is-compact" title={t("canvas.verticalSpacing")}>
+              <span aria-label={t("canvas.verticalSpacing")}>↕</span>
+              <input
+                aria-label={t("canvas.verticalSpacing")}
+                type="number"
+                min="0"
+                max="800"
+                value={layout.gapY ?? layout.gap}
+                onChange={(event) => onChange({ gapY: clamp(Number(event.currentTarget.value), 800) })}
+              />
+            </label>
+          </div>
+        </div>
       </div>
 
-      {/* 对齐（alignment） */}
-      <div style={base.row}>
-        <span style={base.rowLabel}>对齐</span>
-        <div role="group" aria-label="对齐方式" style={base.segGroup}>
-          {ALIGNMENT_OPTIONS.map((opt) => (
-            <button
-              key={opt.value}
-              type="button"
-              aria-pressed={layout.alignment === opt.value}
-              onClick={() => setAlignment(opt.value)}
-              style={seg(opt.value === layout.alignment)}
-            >
-              {opt.label}
-            </button>
+      <div className="canvas-group-layout-block">
+        <span className="canvas-group-layout-label">{t("canvas.padding")}</span>
+        <div className="canvas-group-padding-fields">
+          {paddingKeys.map((key) => (
+            <label className="canvas-group-layout-field is-compact" key={key}>
+              <span>{t(`canvas.padding.${key}` as "canvas.padding.top")}</span>
+              <input
+                aria-label={t(`canvas.padding.${key}` as "canvas.padding.top")}
+                type="number"
+                min="0"
+                max="1200"
+                value={layout.padding[key]}
+                onChange={(event) => onChange({ padding: { ...layout.padding, [key]: clamp(Number(event.currentTarget.value)) } })}
+              />
+            </label>
           ))}
         </div>
       </div>
     </div>
   );
 }
-
-export default CanvasGroupLayoutControls;
-
-function seg(active: boolean): React.CSSProperties {
-  return active ? base.segButtonActive : base.segButton;
-}
-
-/** 局部内联样式：复用项目 CSS token，不引入 / 修改任何 CSS 文件。 */
-const base: { [k: string]: React.CSSProperties } = {
-  container: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: 10,
-    padding: 12,
-    boxSizing: 'border-box',
-    userSelect: 'none',
-    color: 'var(--color-text)',
-    background: 'var(--color-background-surface)',
-  },
-  row: {
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-  },
-  rowLabel: {
-    fontSize: 13,
-    color: 'var(--color-text-subtle)',
-    whiteSpace: 'nowrap',
-  },
-  segGroup: {
-    display: 'flex',
-    gap: 4,
-  },
-  segButton: {
-    padding: '4px 10px',
-    fontSize: 13,
-    lineHeight: 1,
-    color: 'var(--color-text-subtle)',
-    background: 'var(--color-background-input)',
-    border: '1px solid var(--color-border-divider)',
-    borderRadius: 6,
-    cursor: 'pointer',
-  },
-  segButtonActive: {
-    color: 'var(--color-primary-subtle)',
-    background: 'var(--color-primary)',
-    borderColor: 'var(--color-primary)',
-  },
-  numInput: {
-    width: 72,
-    padding: '4px 6px',
-    fontSize: 13,
-    color: 'var(--color-text)',
-    background: 'var(--color-background-input)',
-    border: '1px solid var(--color-border-divider)',
-    borderRadius: 6,
-    textAlign: 'right',
-  },
-  padGrid: {
-    display: 'grid',
-    gridTemplateColumns: 'repeat(4, 1fr)',
-    gap: 8,
-  },
-  padCell: {
-    display: 'flex',
-    flexDirection: 'column',
-    alignItems: 'center',
-    gap: 4,
-  },
-  padLabel: {
-    fontSize: 12,
-    color: 'var(--color-text-subtle)',
-  },
-};

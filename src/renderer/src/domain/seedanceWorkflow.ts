@@ -16,6 +16,10 @@ export const seedanceReferenceFields: Array<{ id: ReferenceFieldId; label: strin
   { id: "depth-video", label: "深度视频" }
 ];
 
+export function isPixverseGenerationKind(kind: WorkflowNodeKind | undefined): boolean {
+  return kind === "pixverse-generation" || kind === "pixverse-image-generation" || kind === "pixverse-video-generation";
+}
+
 export function defaultNodeData(kind: WorkflowNodeKind, title: string, body = ""): ScatterNodeData {
   return {
     nodeKind: kind,
@@ -32,6 +36,14 @@ export function defaultNodeData(kind: WorkflowNodeKind, title: string, body = ""
       genericPromptText: "",
       genericPromptStatus: "idle" as const
     } : {}),
+    ...(kind === "model-call" ? {
+      modelProvider: "codex" as const,
+      modelName: "",
+      modelEffort: "xhigh" as const,
+      modelStatus: "idle" as const,
+      modelOutputText: ""
+    } : {}),
+    ...(kind === "text-output" ? { textOutputSourceNodeId: undefined } : {}),
     ...((kind === "replication-analysis" || kind === "replication-comparison") ? {
       replicationStatus: "idle" as const,
       replicationOutputText: "",
@@ -54,19 +66,58 @@ export function defaultNodeData(kind: WorkflowNodeKind, title: string, body = ""
       viggleStatus: "idle" as const,
       viggleRunHistory: []
     } : {}),
-    ...(kind === "pixverse-generation" ? {
-      pixverseMode: "video" as const,
+    ...(kind === "viggle-image-generation" ? {
+      viggleImagePrompt: "",
+      viggleImageAspectRatio: "1:1" as const,
+      viggleImageResolution: "1K" as const,
+      viggleImageStatus: "idle" as const,
+      viggleImageRunHistory: []
+    } : {}),
+    ...(kind === "viggle-swap-demo" ? {
+      viggleSwapDemoStatus: "idle" as const,
+      viggleSwapDemoStage: "three-view" as const,
+      viggleSwapDemoEnhanceMode: "normal" as const,
+      viggleSwapDemoAnimatePrompt: "",
+      viggleSwapDemoWatermark: false,
+      viggleSwapDemoArtifacts: {},
+      viggleSwapDemoRecords: []
+    } : {}),
+    ...(kind === "viggle-swap-demo2" ? {
+      viggleSwapDemo2Status: "idle" as const,
+      viggleSwapDemo2Prompt: "",
+      viggleSwapDemo2EnhanceMode: "normal" as const,
+      viggleSwapDemo2Watermark: false
+    } : {}),
+    ...(isPixverseGenerationKind(kind) ? {
+      pixverseMode: kind === "pixverse-image-generation" ? "image" as const : "video" as const,
       pixverseVideoMethod: "create" as const,
       pixverseSettings: {},
       pixverseStatus: "idle" as const
     } : {}),
-    mediaKind: kind === "image-reference" ? "image" : kind === "video-reference" ? "video" : undefined,
+    ...(kind === "video-processing" ? {
+      videoProcessingStatus: "idle" as const,
+      videoProcessingOutputVideo: true,
+      videoProcessingOutputCover: true,
+      videoProcessingCompressCover: true,
+      videoProcessingWidth: 900,
+      videoProcessingHeight: 1600,
+      videoProcessingQuality: "high" as const
+    } : {}),
+    ...(kind === "audio-extract" ? {
+      audioExtractionStatus: "idle" as const
+    } : {}),
+    ...(kind === "video-first-frame-replace" ? {
+      videoFirstFrameReplaceStatus: "idle" as const
+    } : {}),
+    ...(kind === "multitrack-editor" ? {
+      timelineStatus: "idle" as const
+    } : {}),
+    mediaKind: kind === "image-reference" ? "image" : kind === "video-reference" ? "video" : kind === "audio-reference" ? "audio" : undefined,
     depthProcessingMode: "quality",
     depthModel: "small",
     depthResolution: "original",
     temporalSmoothing: 60,
     invertDepth: false,
-    preserveAudio: false,
     depthStatus: "idle"
   };
 }

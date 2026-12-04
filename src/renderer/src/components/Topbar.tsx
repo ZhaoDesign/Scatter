@@ -8,15 +8,14 @@ import { TooltipAnchor } from "./ui/tooltip";
 interface TopbarProps {
   activeDrawer: "tasks" | "markdown" | null;
   canOpenMarkdown: boolean;
-  canRun: boolean;
   sidebarCollapsed: boolean;
   updateState: AppUpdateState;
   disabled?: boolean;
   onCreateProject: () => void;
   onUpdate: () => void;
-  onRunActive: () => void;
   onOpenTasks: () => void;
   onOpenMarkdown: () => void;
+  onOpenShortcuts: () => void;
   onToggleSidebar: () => void;
 }
 
@@ -31,15 +30,14 @@ function shouldShowUpdateButton(updateState: AppUpdateState): boolean {
 export function Topbar({
   activeDrawer,
   canOpenMarkdown,
-  canRun,
   sidebarCollapsed,
   updateState,
   disabled = false,
   onCreateProject,
   onUpdate,
-  onRunActive,
   onOpenTasks,
   onOpenMarkdown,
+  onOpenShortcuts,
   onToggleSidebar
 }: TopbarProps): ReactElement {
   const { t } = useI18n();
@@ -82,8 +80,8 @@ export function Topbar({
         ) : null}
       </div>
       <div className="topbar-actions">
-        <TooltipAnchor label={t("topbar.runCurrentTask")} shortcut={shortcuts.runCurrentTask} side="bottom">
-          <IconButton className="topbar-icon-button" filled={false} icon="topbar-play" size="lg" aria-label={t("topbar.runCurrentTask")} disabled={!canRun || disabled} onClick={onRunActive} />
+        <TooltipAnchor label={t("topbar.keyboardShortcuts")} shortcut={shortcuts.openShortcuts} side="bottom">
+          <IconButton className="topbar-icon-button" filled={false} icon="keyboard-shortcut" size="lg" aria-label={t("topbar.keyboardShortcuts")} onClick={onOpenShortcuts} />
         </TooltipAnchor>
         <TooltipAnchor label={t("topbar.taskList")} shortcut={shortcuts.taskList} side="bottom">
           <IconButton

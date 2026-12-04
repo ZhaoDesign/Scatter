@@ -24,7 +24,7 @@ export function SearchDialog({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [query, setQuery] = useState("");
   const normalizedQuery = query.trim().toLocaleLowerCase();
-  const availableProjects = useMemo(() => projects.filter((project) => !project.missing), [projects]);
+  const availableProjects = useMemo(() => projects.filter((project) => !project.missing && !project.isStandalone), [projects]);
   const filteredProjects = useMemo(() => {
     if (!normalizedQuery) return availableProjects;
     return availableProjects.filter((project) => {
@@ -82,6 +82,7 @@ export function SearchDialog({
               {filteredProjects.map((project) => (
                 <ProjectItem
                   key={project.path}
+                  projectPath={project.path}
                   path={shortPath(project.path)}
                   projectName={project.name}
                   onClick={() => selectProject(project.path)}

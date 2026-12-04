@@ -7,7 +7,8 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { utilityProcess, type UtilityProcess } from "electron";
 import type { DepthConversionProgress, DepthConversionRequest, DepthConversionResult, DepthModel, DepthModelPrecision, DepthModelStatus } from "../shared/types";
-import { saveAttachments } from "./projectStore";
+import { isAllowedLinkedMediaPath, saveAttachments } from "./projectStore";
+import { downloadRemoteMediaToTemp, normalizeRemoteMediaUrl, type TemporaryRemoteMedia } from "./remoteMedia";
 
 const execFileAsync = promisify(execFile);
 const DEPTH_MODEL_RELEASES: Record<DepthModel, { revision: string; fp16Bytes: number; q8Bytes: number }> = {
@@ -43,7 +44,7 @@ async function probeVideo(inputPath: string): Promise<VideoInfo> {
   ]);
   const parsed = JSON.parse(stdout) as { streams?: Array<{ width?: number; height?: number; r_frame_rate?: string }>; format?: { duration?: string } };
   const stream = parsed.streams?.[0];
-  if (!stream?.width || !stream.height) throw new Error("无法读取输入视频尺寸。");
+  if (!stream?.width || !stream.height) throw new Error("无法读取输入媒体尺寸。");
   return {
     width: stream.width,
     height: stream.height,
@@ -228,11 +229,11 @@ interface DepthWorkerInput {
   outputWidth: number;
   outputHeight: number;
   invert: boolean;
-  preserveAudio: boolean;
   totalFrames: number;
 }
 
 type DepthExecutionProvider = "coreml" | "cpu";
+const DEPTH_WORKER_STALL_TIMEOUT_MS = 10 * 60 * 1000;
 
 function runDepthUtilityProcess(
   scriptPath: string,
@@ -244,6 +245,20 @@ function runDepthUtilityProcess(
     let settled = false;
     let stderr = "";
     let child: UtilityProcess;
+    let watchdog: NodeJS.Timeout | undefined;
+    const clearWatchdog = (): void => {
+      if (watchdog) clearTimeout(watchdog);
+      watchdog = undefined;
+    };
+    const armWatchdog = (): void => {
+      clearWatchdog();
+      watchdog = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        child.kill();
+        reject(new Error("深度转换已连续 10 分钟没有处理新帧，任务已停止。请降低分辨率或切换到速度优先后重试。"));
+      }, DEPTH_WORKER_STALL_TIMEOUT_MS);
+    };
     try {
       child = utilityProcess.fork(scriptPath, [provider], {
         stdio: "pipe",
@@ -255,28 +270,34 @@ function runDepthUtilityProcess(
       return;
     }
 
+    armWatchdog();
     child.stderr?.on("data", (chunk: Buffer | string) => {
       stderr = `${stderr}${String(chunk)}`.slice(-4000);
     });
     child.once("spawn", () => child.postMessage({ type: "start", input, provider }));
     child.on("message", (message: DepthWorkerMessage) => {
       if (message.type === "progress") {
+        if (settled) return;
+        armWatchdog();
         onProgress?.({ phase: "conversion", ...message });
         return;
       }
       if (settled) return;
       settled = true;
+      clearWatchdog();
       if (message.type === "done") resolve(message);
       else reject(new Error(message.message));
     });
     child.once("error", (type, location, report) => {
       if (settled) return;
       settled = true;
+      clearWatchdog();
       reject(new Error(`深度推理子进程发生原生错误（${type}，${location}）。${report.slice(0, 1200)}`));
     });
     child.once("exit", (code) => {
       if (settled) return;
       settled = true;
+      clearWatchdog();
       const detail = stderr.trim() ? `：${stderr.trim()}` : "";
       reject(new Error(`深度推理子进程异常退出（${code}）${detail}`));
     });
@@ -284,28 +305,45 @@ function runDepthUtilityProcess(
 }
 
 export async function runDepthConversion(request: DepthConversionRequest, onProgress?: DepthProgressHandler): Promise<DepthConversionResult> {
+  let temporaryInput: TemporaryRemoteMedia | null = null;
+  let tempOutput = "";
+  let tempImageOutput = "";
+  try {
   const projectRoot = path.resolve(request.projectPath);
-  const inputPath = path.resolve(request.inputPath);
-  const assetsRoot = path.resolve(projectRoot, ".scatter", "assets");
-  const relativeInput = path.relative(assetsRoot, inputPath);
-  if (!relativeInput || relativeInput.startsWith(`..${path.sep}`) || path.isAbsolute(relativeInput)) {
-    throw new Error("输入视频必须是当前 Scatter 项目 .scatter/assets 内的媒体文件。");
+  const remoteUrl = normalizeRemoteMediaUrl(request.inputPath);
+  let inputPath: string;
+  if (remoteUrl) {
+    temporaryInput = await downloadRemoteMediaToTemp(remoteUrl, request.inputName || "input.mp4");
+    inputPath = temporaryInput.path;
+  } else {
+    if (/^https?:/i.test(request.inputPath)) throw new Error("输入媒体链接无效。");
+    inputPath = path.resolve(request.inputPath);
+    const assetsRoot = path.resolve(projectRoot, ".scatter", "assets");
+    const relativeInput = path.relative(assetsRoot, inputPath);
+    if ((!relativeInput || relativeInput.startsWith(`..${path.sep}`) || path.isAbsolute(relativeInput))
+      && !isAllowedLinkedMediaPath(inputPath)) {
+      throw new Error("输入媒体必须是当前 Scatter 项目 .scatter/assets 内的文件。");
+    }
   }
-  const info = await probeVideo(request.inputPath);
+  const inputName = request.inputName || path.basename(request.inputPath);
+  const inputKind = request.inputKind || (/\.(png|jpe?g|webp|gif|avif|bmp|tiff?)$/i.test(inputName) ? "image" : "video");
+  const info = await probeVideo(inputPath);
   const modelPrecision = request.modelPrecision || (process.platform === "darwin" ? "fp16" : "q8");
   const reportProgress = (progress: DepthConversionProgress): void => onProgress?.({ ...progress, requestId: request.requestId });
   const modelPath = await resolveModel(request.projectPath, request.model, modelPrecision, reportProgress);
   const processingMode = request.processingMode;
-  const analysisFps = processingMode === "speed" ? Math.min(12, info.fps) : Math.min(info.fps, 60);
-  const outputFps = processingMode === "speed"
+  const sourceFps = inputKind === "image" ? 1 : info.fps;
+  const analysisFps = inputKind === "image" ? 1 : processingMode === "speed" ? Math.min(12, info.fps) : Math.min(info.fps, 60);
+  const outputFps = inputKind === "image" ? 1 : processingMode === "speed"
     ? (info.fps > 12 ? 24 : info.fps)
     : Math.min(info.fps, 60);
-  const duplicateFrames = processingMode === "speed" && info.fps > 12 ? 2 : 1;
-  const outputResolution = processingMode === "speed" ? "720p" : request.resolution;
+  const duplicateFrames = inputKind === "video" && processingMode === "speed" && info.fps > 12 ? 2 : 1;
+  const outputResolution = inputKind === "video" && processingMode === "speed" ? "720p" : request.resolution;
   const size = outputSize(info, outputResolution);
   const inferenceSize = modelInputSize(info.width, info.height);
-  const tempOutput = path.join(os.tmpdir(), `scatter-depth-${randomUUID()}.mp4`);
-  const totalFrames = Math.max(1, Math.ceil(info.duration * analysisFps));
+  tempOutput = path.join(os.tmpdir(), `scatter-depth-${randomUUID()}.mp4`);
+  tempImageOutput = path.join(os.tmpdir(), `scatter-depth-${randomUUID()}.png`);
+  const totalFrames = inputKind === "image" ? 1 : Math.max(1, Math.ceil(info.duration * analysisFps));
   const workerPath = path.join(__dirname, "depthWorker.js");
   onProgress?.({ phase: "conversion", frameIndex: 0, totalFrames, progress: 1 });
 
@@ -314,7 +352,7 @@ export async function runDepthConversion(request: DepthConversionRequest, onProg
       modelPath,
       inputPath,
       tempOutput,
-      sourceFps: info.fps,
+      sourceFps,
       modelInputWidth: inferenceSize.width,
       modelInputHeight: inferenceSize.height,
       outputFps,
@@ -323,7 +361,6 @@ export async function runDepthConversion(request: DepthConversionRequest, onProg
       outputWidth: size.width,
       outputHeight: size.height,
       invert: request.invert,
-      preserveAudio: request.preserveAudio,
       totalFrames
     };
     let workerResult: DepthWorkerDoneMessage;
@@ -340,10 +377,23 @@ export async function runDepthConversion(request: DepthConversionRequest, onProg
         onProgress?.({ ...progress, requestId: request.requestId });
       });
     }
-    const saved = await saveAttachments(request.projectPath, [{ name: `depth-${path.basename(request.inputPath)}`, mime: "video/mp4", source: "generated", path: tempOutput }]);
+    let outputPath = tempOutput;
+    let outputName = `depth-${inputName}`;
+    let outputMime = "video/mp4";
+    if (inputKind === "image") {
+      await execFileAsync("ffmpeg", ["-y", "-v", "error", "-i", tempOutput, "-frames:v", "1", "-update", "1", tempImageOutput]);
+      outputPath = tempImageOutput;
+      outputName = `depth-${path.parse(inputName).name}.png`;
+      outputMime = "image/png";
+    }
+    const saved = await saveAttachments(request.projectPath, [{ name: outputName, mime: outputMime, source: "generated", path: outputPath }]);
     onProgress?.({ requestId: request.requestId, phase: "conversion", frameIndex: workerResult.frameCount, totalFrames, progress: 100 });
-    return { attachment: saved[0], sourceFps: info.fps, outputFps, analysisFps, backend: workerResult.backend };
+    return { attachment: saved[0], sourceFps, outputFps, analysisFps, backend: workerResult.backend };
   } finally {
     await rm(tempOutput, { force: true }).catch(() => undefined);
+    await rm(tempImageOutput, { force: true }).catch(() => undefined);
+  }
+  } finally {
+    await temporaryInput?.cleanup().catch(() => undefined);
   }
 }

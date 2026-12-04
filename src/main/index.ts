@@ -1,5 +1,5 @@
 import { app, BrowserWindow, ipcMain, nativeImage, nativeTheme, protocol, shell, type BrowserWindowConstructorOptions } from "electron";
-import { createReadStream, existsSync } from "node:fs";
+import { createReadStream, existsSync, realpathSync, statSync } from "node:fs";
 import { stat as statFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -9,19 +9,37 @@ import {
   assertProjectExecutionAllowed,
   getRecentProjects,
   openKnownProject,
+  createCanvas,
+  createStandaloneCanvas,
   reorderRecentProjects,
+  reorderCanvases,
   removeRecentProject,
+  renameProject,
+  renameCanvas,
+  moveCanvas,
+  deleteCanvas,
   preparePromptOutputFile,
   readGeminiImageAttachment,
   readPromptOutputFile,
   saveAttachments,
+  copyAttachmentsToProject,
   saveClipboardFiles,
   saveClipboardImage,
+  copyImageToClipboard,
+  exportProjectAttachment,
+  openRemoteMediaUrl,
+  createRemoteMediaAttachment,
   saveDocument,
+  persistViggleRunJournalToCanvas,
   listHistoryVersions,
-  restoreHistoryVersion
+  getHistoryVersion,
+  createAutosaveHistoryVersion,
+  createNamedHistoryVersion,
+  restoreHistoryVersion,
+  isAllowedLinkedMediaPath
 } from "./projectStore";
 import { getAchievements, recordUsageToday, unlockAchievement } from "./achievementStore";
+import { createEagleFolder, getEagleBridgeStatus, getEagleFolders, importEagleSelectedAssets, openEagleSelection, saveMediaToEagle } from "./eagleBridge";
 import {
   closeAccessibilityPermissionGuide,
   type AccessibilityGuideAppearance,
@@ -33,6 +51,10 @@ import {
 } from "./accessibilityPermission";
 import { runAssistant } from "./assistantBridge";
 import { getDepthModelStatus, runDepthConversion } from "./depthConversion";
+import { extractVideoFirstFrame } from "./videoFrameExtraction";
+import { extractVideoAudio } from "./audioExtraction";
+import { runVideoProcessing, stripVideoAudio } from "./videoProcessing";
+import { cancelTimelineExport, getTimelineMediaInfo, runTimelineExport } from "./timelineMedia";
 import {
   clearGeminiApiKey,
   getGeminiApiKeyStatus,
@@ -55,10 +77,17 @@ import {
 import { getPixverseAuthStatus, switchPixverseAccount } from "./pixverseAuth";
 import { getPixverseCreateCapabilities, runPixverseGeneration } from "./pixverseGeneration";
 import { listSkills } from "./skillCatalog";
+import { clearModelProviderApiKey, getModelCallCatalog, getModelProviderKeyStatus, runModelCall, setModelProviderApiKey } from "./modelCall";
 import { getViggleCredits, runViggleRemake } from "./viggleRemake";
+import { requestStopViggleSwapDemo, runViggleImageGeneration, runViggleSwapDemoStage } from "./viggleSwapDemo";
 import { deleteVigglePreset, listVigglePresets, renameVigglePreset, saveVigglePreset } from "./vigglePresets";
 import { registerUpdateIpc, startAutomaticUpdateCheck } from "./updateService";
-import type { AppSettings, AssistantRunInput, AttachmentInput, DepthConversionRequest, LanguagePreference, PixverseCreateMode, PixverseGenerationRequest, ScatterDocument, VigglePresetInput, ViggleRemakeRequest } from "../shared/types";
+import { clearGitHubGistToken, createGitHubCanvasShare, fetchSharedCanvas, getGitHubGistTokenStatus, setGitHubGistToken } from "./githubCanvasShare";
+import { replaceVideoFirstFrame } from "./videoFirstFrameReplace";
+import { downloadRemoteMediaToTemp, normalizeRemoteMediaUrl } from "./remoteMedia";
+import type { AppSettings, AssistantRunInput, Attachment, AttachmentInput, AudioExtractionRequest, DepthConversionRequest, LanguagePreference, PixverseCreateMode, PixverseGenerationRequest, ScatterDocument, StripVideoAudioRequest, TimelineExportRequest, TimelineMediaInfoRequest, VideoFirstFrameReplaceRequest, VideoFrameExtractionRequest, VideoProcessingRequest, ViggleDurableRunRecord, VigglePresetInput, ViggleRemakeRequest, ViggleSwapDemoRequest, ViggleSwapDemoStopRequest, ViggleImageGenerationRequest } from "../shared/types";
+import { beginViggleRun, failViggleRunBeforeDispatch, finishViggleRun, redactViggleSnapshot, updateViggleRunProgress } from "./viggleRunJournal";
+import { adoptLegacyViggleRuns, resumePendingViggleRuns } from "./viggleRecovery";
 
 const SPLASH_MIN_DURATION_MS = 5000;
 
@@ -95,7 +124,7 @@ function registerAssetProtocol(): void {
     const token = url.pathname.slice(1);
     const filePath = Buffer.from(token, "base64url").toString("utf8");
 
-    if (!isScatterAssetPath(filePath)) {
+    if (!isScatterAssetPath(filePath) && !isAllowedLinkedMediaPath(filePath)) {
       return new Response("Forbidden", { status: 403 });
     }
 
@@ -316,6 +345,101 @@ function createWindow(showWhenReady = false, iconPath = appIconPath()): BrowserW
   return mainWindow;
 }
 
+function publishViggleRunRecord(record: ViggleDurableRunRecord): void {
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
+      window.webContents.send("scatter:viggle-run-recovery-update", record);
+    }
+  }
+}
+
+function startViggleRecovery(projectPath: string, canvasId?: string, document?: ScatterDocument): void {
+  if (!canvasId) return;
+  void (async () => {
+    const adopted: ViggleDurableRunRecord[] = [];
+    if (document) {
+      await adoptLegacyViggleRuns(projectPath, document, canvasId, (record) => adopted.push(record));
+      if (adopted.length) {
+        await persistViggleRunJournalToCanvas(projectPath, canvasId).catch(() => undefined);
+        adopted.forEach(publishViggleRunRecord);
+      }
+    }
+    await resumePendingViggleRuns(projectPath, canvasId, (record) => {
+      publishViggleRunRecord(record);
+      void persistViggleRunJournalToCanvas(projectPath, canvasId).catch(() => undefined);
+    });
+  })().catch(() => undefined);
+}
+
+async function runTrackedViggleRemake(event: Electron.IpcMainInvokeEvent, request: ViggleRemakeRequest) {
+  const tracking = request.tracking;
+  if (tracking) await beginViggleRun(request.projectPath, tracking);
+  let journalWrites = Promise.resolve();
+  const result = await runViggleRemake(request, (progress) => {
+    const enriched = tracking ? { ...progress, runId: tracking.runId } : progress;
+    if (tracking) journalWrites = journalWrites.then(() => updateViggleRunProgress(request.projectPath, tracking, enriched)).then(() => undefined).catch(() => undefined);
+    if (!event.sender.isDestroyed()) event.sender.send("scatter:viggle-progress", redactViggleSnapshot(enriched));
+  });
+  await journalWrites;
+  let runRecord: ViggleDurableRunRecord | undefined;
+  if (tracking) {
+    try {
+      runRecord = await finishViggleRun(request.projectPath, tracking, result);
+      await persistViggleRunJournalToCanvas(request.projectPath, tracking.canvasId).catch(() => undefined);
+      publishViggleRunRecord(runRecord);
+    } catch {
+      // The running entry and job id remain on disk so a later canvas open can re-query Viggle.
+    }
+  }
+  return redactViggleSnapshot({ ...result, ...(runRecord ? { runRecord } : {}) });
+}
+
+async function runTrackedViggleSwapDemo(event: Electron.IpcMainInvokeEvent, request: ViggleSwapDemoRequest) {
+  const tracking = request.tracking;
+  if (tracking) await beginViggleRun(request.projectPath, tracking, request.stage);
+  let journalWrites = Promise.resolve();
+  const result = await runViggleSwapDemoStage(request, (progress) => {
+    const enriched = tracking ? { ...progress, runId: tracking.runId } : progress;
+    if (tracking) journalWrites = journalWrites.then(() => updateViggleRunProgress(request.projectPath, tracking, enriched, request.stage)).then(() => undefined).catch(() => undefined);
+    if (!event.sender.isDestroyed()) event.sender.send("scatter:viggle-swap-demo-progress", redactViggleSnapshot(enriched));
+  });
+  await journalWrites;
+  let runRecord: ViggleDurableRunRecord | undefined;
+  if (tracking) {
+    try {
+      runRecord = await finishViggleRun(request.projectPath, tracking, result, request.stage);
+      await persistViggleRunJournalToCanvas(request.projectPath, tracking.canvasId).catch(() => undefined);
+      publishViggleRunRecord(runRecord);
+    } catch {
+      // Keep the last durable job status for the next launch-time recovery pass.
+    }
+  }
+  return redactViggleSnapshot({ ...result, ...(runRecord ? { runRecord } : {}) });
+}
+
+async function runTrackedViggleImage(event: Electron.IpcMainInvokeEvent, request: ViggleImageGenerationRequest) {
+  const tracking = request.tracking;
+  if (tracking) await beginViggleRun(request.projectPath, tracking);
+  let journalWrites = Promise.resolve();
+  const result = await runViggleImageGeneration(request, (progress) => {
+    const enriched = tracking ? { ...progress, runId: tracking.runId } : progress;
+    if (tracking) journalWrites = journalWrites.then(() => updateViggleRunProgress(request.projectPath, tracking, enriched)).then(() => undefined).catch(() => undefined);
+    if (!event.sender.isDestroyed()) event.sender.send("scatter:viggle-image-progress", redactViggleSnapshot(enriched));
+  });
+  await journalWrites;
+  let runRecord: ViggleDurableRunRecord | undefined;
+  if (tracking) {
+    try {
+      runRecord = await finishViggleRun(request.projectPath, tracking, result);
+      await persistViggleRunJournalToCanvas(request.projectPath, tracking.canvasId).catch(() => undefined);
+      publishViggleRunRecord(runRecord);
+    } catch {
+      // Keep the last durable job status for the next launch-time recovery pass.
+    }
+  }
+  return redactViggleSnapshot({ ...result, ...(runRecord ? { runRecord } : {}) });
+}
+
 const geminiApiBaseUrl = "https://generativelanguage.googleapis.com/v1beta";
 const geminiRequestTimeoutMs = 60_000;
 /**
@@ -445,6 +569,31 @@ app.whenReady().then(async () => {
   ipcMain.handle("scatter:get-achievements", () => getAchievements());
   ipcMain.handle("scatter:get-settings", () => getSettings());
   ipcMain.handle("scatter:save-settings", (_event, settings: AppSettings) => saveSettings(settings));
+  ipcMain.handle("scatter:github-token-status", () => getGitHubGistTokenStatus());
+  ipcMain.handle("scatter:github-token-set", (_event, token: string) => setGitHubGistToken(token));
+  ipcMain.handle("scatter:github-token-clear", () => clearGitHubGistToken());
+  ipcMain.handle("scatter:github-canvas-share", (_event, document: ScatterDocument) => createGitHubCanvasShare(document));
+  ipcMain.handle("scatter:github-canvas-import", async (_event, projectPath: string, link: string) => {
+    try {
+      const shared = await fetchSharedCanvas(link);
+      const created = await createCanvas(projectPath);
+      const importedDocument = {
+        ...shared.document,
+        canvasId: created.project.canvasId,
+        updatedAt: new Date().toISOString()
+      };
+      const saved = await saveDocument(projectPath, importedDocument);
+      const opened = await openKnownProject(projectPath, saved.canvasId);
+      startViggleRecovery(projectPath, opened.project.canvasId, opened.document);
+      return { ok: true, opened, omittedLocalMedia: shared.omittedLocalMedia };
+    } catch (error) {
+      const allowedErrors = new Set([
+        "invalid-link", "not-found", "permission-denied", "rate-limited", "too-large", "invalid-canvas", "request-failed"
+      ]);
+      const message = error instanceof Error ? error.message : "request-failed";
+      return { ok: false, omittedLocalMedia: 0, error: allowedErrors.has(message) ? message : "request-failed" };
+    }
+  });
   ipcMain.handle("scatter:pixverse-auth-status", () => getPixverseAuthStatus());
   ipcMain.handle("scatter:pixverse-switch-account", () => switchPixverseAccount());
   ipcMain.handle("scatter:pixverse-capabilities", async (_event, mode: PixverseCreateMode) => {
@@ -456,14 +605,24 @@ app.whenReady().then(async () => {
       return { error: "capabilities-failed" as const };
     }
   });
-  ipcMain.handle("scatter:pixverse-generate", (_event, request: PixverseGenerationRequest) => runPixverseGeneration(request));
+  ipcMain.handle("scatter:pixverse-generate", (event, request: PixverseGenerationRequest) => runPixverseGeneration(request, (progress) => {
+    if (!event.sender.isDestroyed()) event.sender.send("scatter:pixverse-progress", progress);
+  }));
   ipcMain.handle("scatter:viggle-key-status", () => getViggleApiKeyStatus());
   ipcMain.handle("scatter:viggle-key-set", (_event, key: string) => setViggleApiKey(key));
   ipcMain.handle("scatter:viggle-key-clear", () => clearViggleApiKey());
   ipcMain.handle("scatter:viggle-credits", () => getViggleCredits());
-  ipcMain.handle("scatter:viggle-remake-run", (_event, request: ViggleRemakeRequest) => runViggleRemake(request));
-  ipcMain.handle("scatter:history-list", (_event, projectPath: string) => listHistoryVersions(projectPath));
-  ipcMain.handle("scatter:history-restore", (_event, projectPath: string, versionId: string) => restoreHistoryVersion(projectPath, versionId));
+  ipcMain.handle("scatter:viggle-remake-run", (event, request: ViggleRemakeRequest) => runTrackedViggleRemake(event, request));
+  ipcMain.handle("scatter:viggle-swap-demo-run", (event, request: ViggleSwapDemoRequest) => runTrackedViggleSwapDemo(event, request));
+  ipcMain.handle("scatter:viggle-image-run", (event, request: ViggleImageGenerationRequest) => runTrackedViggleImage(event, request));
+  ipcMain.handle("scatter:viggle-swap-demo-stop", (_event, request: ViggleSwapDemoStopRequest) => {
+    requestStopViggleSwapDemo(request.projectPath, request.nodeId);
+  });
+  ipcMain.handle("scatter:history-list", (_event, projectPath: string, canvasId?: string) => listHistoryVersions(projectPath, canvasId));
+  ipcMain.handle("scatter:history-get", (_event, projectPath: string, versionId: string, canvasId?: string) => getHistoryVersion(projectPath, versionId, canvasId));
+  ipcMain.handle("scatter:history-autosave", (_event, projectPath: string, document: ScatterDocument) => createAutosaveHistoryVersion(projectPath, document));
+  ipcMain.handle("scatter:history-create-named", (_event, projectPath: string, document: ScatterDocument, label: string) => createNamedHistoryVersion(projectPath, document, label));
+  ipcMain.handle("scatter:history-restore", (_event, projectPath: string, versionId: string, canvasId?: string) => restoreHistoryVersion(projectPath, versionId, canvasId));
   ipcMain.handle("scatter:viggle-presets-list", () => listVigglePresets());
   ipcMain.handle("scatter:viggle-presets-save", (_event, input: VigglePresetInput) => saveVigglePreset(input));
   ipcMain.handle("scatter:viggle-presets-rename", (_event, id: string, name: string) => renameVigglePreset(id, name));
@@ -481,9 +640,24 @@ app.whenReady().then(async () => {
   ipcMain.handle("scatter:get-recent-projects", () => getRecentProjects());
   ipcMain.handle("scatter:remove-recent-project", (_event, projectPath: string) => removeRecentProject(projectPath));
   ipcMain.handle("scatter:reorder-recent-projects", (_event, projectPaths: string[]) => reorderRecentProjects(projectPaths));
+  ipcMain.handle("scatter:rename-project", (_event, projectPath: string, name: string) => renameProject(projectPath, name));
+  ipcMain.handle("scatter:rename-canvas", (_event, projectPath: string, canvasId: string, name: string) => renameCanvas(projectPath, canvasId, name));
+  ipcMain.handle("scatter:reorder-canvases", (_event, projectPath: string, canvasIds: string[]) => reorderCanvases(projectPath, canvasIds));
+  ipcMain.handle("scatter:move-canvas", (_event, projectPath: string, canvasId: string, targetProjectPath: string) => moveCanvas(projectPath, canvasId, targetProjectPath));
+  ipcMain.handle("scatter:delete-canvas", (_event, projectPath: string, canvasId: string) => deleteCanvas(projectPath, canvasId));
   ipcMain.handle("scatter:create-project", () => chooseProject("create"));
-  ipcMain.handle("scatter:open-project", () => chooseProject("open"));
-  ipcMain.handle("scatter:open-known-project", (_event, projectPath: string) => openKnownProject(projectPath));
+  ipcMain.handle("scatter:open-project", async () => {
+    const opened = await chooseProject("open");
+    if (opened) startViggleRecovery(opened.project.path, opened.project.canvasId, opened.document);
+    return opened;
+  });
+  ipcMain.handle("scatter:open-known-project", async (_event, projectPath: string, canvasId?: string) => {
+    const opened = await openKnownProject(projectPath, canvasId);
+    startViggleRecovery(projectPath, opened.project.canvasId, opened.document);
+    return opened;
+  });
+  ipcMain.handle("scatter:create-canvas", (_event, projectPath: string) => createCanvas(projectPath));
+  ipcMain.handle("scatter:create-standalone-canvas", () => createStandaloneCanvas());
   ipcMain.handle("scatter:list-skills", (_event, projectPath: string, forceRefresh?: boolean) => listSkills(projectPath, forceRefresh));
   ipcMain.handle("scatter:choose-attachments", (_event, projectPath: string) => chooseAttachments(projectPath));
   ipcMain.handle("scatter:save-document", (_event, projectPath: string, document: ScatterDocument) =>
@@ -498,8 +672,25 @@ app.whenReady().then(async () => {
   ipcMain.handle("scatter:save-attachments", (_event, projectPath: string, inputs: AttachmentInput[]) =>
     saveAttachments(projectPath, inputs)
   );
+  ipcMain.handle("scatter:copy-attachments-to-project", (_event, projectPath: string, attachments: Attachment[]) =>
+    copyAttachmentsToProject(projectPath, attachments)
+  );
+  ipcMain.handle("scatter:export-attachment", (_event, projectPath: string, relativePath: string, originalName: string, remoteUrl?: string, storedPath?: string, externalPath = false) =>
+    exportProjectAttachment(projectPath, relativePath, originalName, remoteUrl, storedPath, externalPath)
+  );
+  ipcMain.handle("scatter:open-remote-media", (_event, remoteUrl: string) => openRemoteMediaUrl(remoteUrl));
+  ipcMain.handle("scatter:create-remote-media-attachment", (_event, remoteUrl: string) => createRemoteMediaAttachment(remoteUrl));
+  ipcMain.handle("scatter:eagle-status", () => getEagleBridgeStatus());
+  ipcMain.handle("scatter:eagle-folders", () => getEagleFolders());
+  ipcMain.handle("scatter:eagle-create-folder", (_event, name: string, parentId?: string) => createEagleFolder(name, parentId));
+  ipcMain.handle("scatter:eagle-open", () => openEagleSelection());
+  ipcMain.handle("scatter:eagle-import-selected", (_event, projectPath: string) => importEagleSelectedAssets(projectPath));
+  ipcMain.handle("scatter:eagle-save-media", (_event, request) => saveMediaToEagle(request));
   ipcMain.handle("scatter:save-clipboard-image", (_event, projectPath: string) => saveClipboardImage(projectPath));
   ipcMain.handle("scatter:save-clipboard-files", (_event, projectPath: string) => saveClipboardFiles(projectPath));
+  ipcMain.handle("scatter:copy-image-to-clipboard", (_event, projectPath: string, relativePath: string, storedPath?: string, remoteUrl?: string) =>
+    copyImageToClipboard(projectPath, relativePath, storedPath, remoteUrl)
+  );
   ipcMain.handle("scatter:show-in-folder", (_event, targetPath: string) => shell.showItemInFolder(targetPath));
   ipcMain.handle("scatter:run-assistant", async (_event, input: AssistantRunInput) => {
     await assertProjectExecutionAllowed(input.projectPath);
@@ -516,6 +707,37 @@ app.whenReady().then(async () => {
       if (!event.sender.isDestroyed()) event.sender.send("scatter:depth-progress", progress);
     });
   });
+  ipcMain.handle("scatter:extract-video-first-frame", async (_event, input: VideoFrameExtractionRequest) => {
+    await assertProjectExecutionAllowed(input.projectPath);
+    return extractVideoFirstFrame(input);
+  });
+  ipcMain.handle("scatter:extract-video-audio", async (_event, input: AudioExtractionRequest) => {
+    await assertProjectExecutionAllowed(input.projectPath);
+    return extractVideoAudio(input);
+  });
+  ipcMain.handle("scatter:run-video-processing", async (_event, input: VideoProcessingRequest) => {
+    await assertProjectExecutionAllowed(input.projectPath);
+    return runVideoProcessing(input);
+  });
+  ipcMain.handle("scatter:strip-video-audio", async (_event, input: StripVideoAudioRequest) => {
+    await assertProjectExecutionAllowed(input.projectPath);
+    return stripVideoAudio(input);
+  });
+  ipcMain.handle("scatter:replace-video-first-frame", async (_event, input: VideoFirstFrameReplaceRequest) => {
+    await assertProjectExecutionAllowed(input.projectPath);
+    return replaceVideoFirstFrame(input);
+  });
+  ipcMain.handle("scatter:timeline-media-info", async (_event, input: TimelineMediaInfoRequest) => {
+    await assertProjectExecutionAllowed(input.projectPath);
+    return getTimelineMediaInfo(input.projectPath, input.attachment);
+  });
+  ipcMain.handle("scatter:timeline-export", async (event, input: TimelineExportRequest) => {
+    await assertProjectExecutionAllowed(input.projectPath);
+    return runTimelineExport(input, (progress) => {
+      if (!event.sender.isDestroyed()) event.sender.send("scatter:timeline-export-progress", progress);
+    });
+  });
+  ipcMain.handle("scatter:timeline-export-cancel", (_event, requestId: string) => cancelTimelineExport(requestId));
   // The key never travels back down these channels: status carries presence
   // metadata only, and image understanding returns text plus an error code.
   ipcMain.handle("scatter:gemini-key-status", () => getGeminiApiKeyStatus());
@@ -524,6 +746,11 @@ app.whenReady().then(async () => {
   ipcMain.handle("scatter:gemini-analyze-image", (_event, request: GeminiImageUnderstandingRequest) =>
     analyzeImageWithGemini(request)
   );
+  ipcMain.handle("scatter:model-key-status", (_event, provider: "gemini" | "openai-compatible" | "anthropic") => getModelProviderKeyStatus(provider));
+  ipcMain.handle("scatter:model-key-set", (_event, provider: "gemini" | "openai-compatible" | "anthropic", key: string) => setModelProviderApiKey(provider, key));
+  ipcMain.handle("scatter:model-key-clear", (_event, provider: "gemini" | "openai-compatible" | "anthropic") => clearModelProviderApiKey(provider));
+  ipcMain.handle("scatter:model-call-catalog", (_event, request) => getModelCallCatalog(request));
+  ipcMain.handle("scatter:model-call-run", (_event, request) => runModelCall(request));
 
   const splashWindow = createSplashWindow(iconPath);
   const mainWindow = createWindow(false, iconPath);

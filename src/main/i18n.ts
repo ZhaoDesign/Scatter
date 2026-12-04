@@ -4,6 +4,7 @@ const mainText = {
   zh: {
     chooseProjectCreateTitle: "选择或创建 Scatter 项目文件夹",
     chooseProjectOpenTitle: "打开 Scatter 项目文件夹",
+    newCanvasName: "画布 {index}",
     chooseAttachmentsTitle: "选择要添加到 Scatter 的附件",
     projectMissingError: "项目文件夹已不存在，请从项目列表中移除后重新添加。",
     codexAccessibilityError:
@@ -19,6 +20,7 @@ const mainText = {
   en: {
     chooseProjectCreateTitle: "Choose or create a Scatter project folder",
     chooseProjectOpenTitle: "Open a Scatter project folder",
+    newCanvasName: "Canvas {index}",
     chooseAttachmentsTitle: "Choose attachments for Scatter",
     projectMissingError: "The project folder no longer exists. Remove it from the project list and add it again.",
     codexAccessibilityError:

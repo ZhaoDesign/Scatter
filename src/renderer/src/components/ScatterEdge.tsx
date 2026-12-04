@@ -6,9 +6,7 @@ type RoutePoint = { x: number; y: number };
 type ScatterEdgeData = {
   active?: boolean;
   dimmed?: boolean;
-  traceLabel?: string;
   routePointLabel?: string;
-  routePointHint?: string;
   routePoints?: RoutePoint[];
   onRoutePointsChange?: (points: RoutePoint[]) => void;
 };
@@ -73,24 +71,6 @@ function roundedRoutePath(points: RoutePoint[]): string {
   return `${path} L ${last.x} ${last.y}`;
 }
 
-function routeMidpoint(points: RoutePoint[]): RoutePoint {
-  const lengths = points.slice(1).map((point, index) => Math.hypot(point.x - points[index].x, point.y - points[index].y));
-  const halfLength = lengths.reduce((sum, length) => sum + length, 0) / 2;
-  let traversed = 0;
-  for (let index = 0; index < lengths.length; index += 1) {
-    const length = lengths[index];
-    if (traversed + length >= halfLength) {
-      const amount = length ? (halfLength - traversed) / length : 0;
-      return {
-        x: points[index].x + (points[index + 1].x - points[index].x) * amount,
-        y: points[index].y + (points[index + 1].y - points[index].y) * amount
-      };
-    }
-    traversed += length;
-  }
-  return points[0];
-}
-
 export function ScatterEdge({
   data,
   id,
@@ -107,7 +87,7 @@ export function ScatterEdge({
   const [dragState, setDragState] = useState<{ index: number; points: RoutePoint[] } | null>(null);
   const sourceEdgeX = nodeEdgeX(sourceX, sourcePosition);
   const targetEdgeX = nodeEdgeX(targetX, targetPosition);
-  const [bezierPath, bezierLabelX, bezierLabelY] = getBezierPath({
+  const [bezierPath] = getBezierPath({
     sourceX: sourceEdgeX,
     sourceY,
     sourcePosition,
@@ -120,7 +100,6 @@ export function ScatterEdge({
   const routePoints = dragState?.points ?? edgeData?.routePoints ?? [];
   const pathPoints = [{ x: sourceEdgeX, y: sourceY }, ...routePoints, { x: targetEdgeX, y: targetY }];
   const edgePath = routePoints.length ? roundedRoutePath(pathPoints) : bezierPath;
-  const labelPosition = routePoints.length ? routeMidpoint(pathPoints) : { x: bezierLabelX, y: bezierLabelY };
   const stateClass = [
     selected ? "is-selected" : edgeData?.active ? "is-active" : "",
     edgeData?.dimmed ? "is-dimmed" : ""
@@ -133,18 +112,6 @@ export function ScatterEdge({
       <BaseEdge id={id} path={edgePath} markerEnd={markerEnd} className={edgeClassName} interactionWidth={20} />
       <EdgeCap className={capClassName} side={capSide(sourcePosition)} x={sourceEdgeX} y={sourceY} />
       <EdgeCap className={capClassName} side={capSide(targetPosition)} x={targetEdgeX} y={targetY} />
-      {edgeData?.traceLabel ? (
-        <EdgeLabelRenderer>
-          <div
-            className="scatter-edge-trace-label"
-            style={{ transform: `translate(-50%, -50%) translate(${labelPosition.x}px, ${labelPosition.y}px)` }}
-            role="tooltip"
-          >
-            <span>{edgeData.traceLabel}</span>
-            {edgeData.routePointHint ? <small>{edgeData.routePointHint}</small> : null}
-          </div>
-        </EdgeLabelRenderer>
-      ) : null}
       {routePoints.length && (selected || edgeData?.active || dragState) ? (
         <EdgeLabelRenderer>
           {routePoints.map((point, index) => (
@@ -154,7 +121,6 @@ export function ScatterEdge({
               className="scatter-edge-waypoint nodrag nopan"
               style={{ transform: `translate(-50%, -50%) translate(${point.x}px, ${point.y}px)` }}
               aria-label={`${edgeData?.routePointLabel || "Bend point"} ${index + 1}`}
-              title={edgeData?.routePointHint || "Double-click to remove bend point"}
               onPointerDown={(event) => {
                 event.preventDefault();
                 event.stopPropagation();

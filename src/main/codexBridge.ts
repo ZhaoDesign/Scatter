@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import type { CodexRunInput, CodexRunResult } from "../shared/types";
+import type { CodexRunInput, CodexRunResult, ModelCallModelOption, ModelCallReasoningEffort } from "../shared/types";
 import { tMain } from "./i18n";
 import { getSettings } from "./settingsStore";
 
@@ -78,6 +78,7 @@ class CodexProxy {
   private stdoutBuffer = "";
   private stderrBuffer = "";
   private readonly completedTurns = new Map<string, any>();
+  private readonly completedAgentMessages = new Map<string, string[]>();
   private readonly turnWaiters = new Map<string, Set<TurnCompletionWaiter>>();
 
   constructor(command: string, args: string[]) {
@@ -171,6 +172,10 @@ class CodexProxy {
     });
   }
 
+  getAgentMessages(threadId: string, turnId: string): string[] {
+    return this.completedAgentMessages.get(`${threadId}:${turnId}`) || [];
+  }
+
   private readStdoutLines(): void {
     let newlineIndex = this.stdoutBuffer.indexOf("\n");
     while (newlineIndex >= 0) {
@@ -190,6 +195,15 @@ class CodexProxy {
     }
 
     if (typeof message.id !== "number") {
+      if (message.method === "item/completed" && message.params) {
+        const { threadId, turnId, item } = message.params;
+        if (typeof threadId === "string" && typeof turnId === "string" && item?.type === "agentMessage" && typeof item.text === "string") {
+          const key = `${threadId}:${turnId}`;
+          const messages = this.completedAgentMessages.get(key) || [];
+          messages.push(item.text);
+          this.completedAgentMessages.set(key, messages);
+        }
+      }
       if (message.method === "turn/completed" && message.params) {
         this.finishTurn(message.params);
       }
@@ -240,6 +254,73 @@ class CodexProxy {
     }
     this.turnWaiters.clear();
   }
+}
+
+export async function listCodexModels(): Promise<ModelCallModelOption[]> {
+  return withCodexAppServer(async (proxy) => {
+    const result = await proxy.request<{ data?: Array<Record<string, unknown>> }>("model/list", {
+      includeHidden: false,
+      limit: 100
+    }, 30000);
+    return (result.data || []).flatMap((item): ModelCallModelOption[] => {
+      const id = typeof item.model === "string" ? item.model : typeof item.id === "string" ? item.id : "";
+      if (!id) return [];
+      const rawEfforts = Array.isArray(item.supportedReasoningEfforts) ? item.supportedReasoningEfforts : [];
+      const reasoningEfforts = rawEfforts.map((effort) => typeof effort === "string" ? effort : (effort as { reasoningEffort?: unknown })?.reasoningEffort)
+        .filter((effort): effort is ModelCallReasoningEffort => effort === "low" || effort === "medium" || effort === "high" || effort === "xhigh" || effort === "max" || effort === "ultra");
+      return [{
+        id,
+        displayName: typeof item.displayName === "string" && item.displayName.trim() ? item.displayName : id,
+        ...(reasoningEfforts.length ? { reasoningEfforts } : {})
+      }];
+    });
+  });
+}
+
+export async function runCodexModelCall(input: { projectPath: string; model: string; effort: ModelCallReasoningEffort; planMode?: boolean; prompt: string; imagePaths?: string[] }): Promise<{ text: string; modelUsed: string }> {
+  return withCodexAppServer(async (proxy) => {
+    const thread = await proxy.request<{ thread: { id: string }; model?: string }>("thread/start", {
+      cwd: input.projectPath,
+      model: input.model,
+      ephemeral: true,
+      sandbox: { type: "readOnly" }
+    }, 30000);
+    if (!thread.thread?.id) throw new Error("Codex did not create a model call session.");
+
+    const turn = await proxy.request<{ turn: { id: string; status?: string; error?: { message?: string } | null } }>("turn/start", {
+      threadId: thread.thread.id,
+      cwd: input.projectPath,
+      model: input.model,
+      effort: input.effort,
+      approvalPolicy: "never",
+      sandboxPolicy: { type: "readOnly" },
+      ...(input.planMode ? {
+        collaborationMode: {
+          mode: "plan",
+          settings: {
+            model: input.model,
+            reasoning_effort: input.effort,
+            developer_instructions: null
+          }
+        }
+      } : {}),
+      input: [
+        ...(input.imagePaths || []).map((imagePath) => ({ type: "localImage" as const, path: imagePath })),
+        { type: "text" as const, text: input.prompt, text_elements: [] }
+      ]
+    }, 30000);
+    if (!turn.turn?.id) throw new Error("Codex did not start the model call.");
+
+    const completion = turn.turn.status && turn.turn.status !== "inProgress"
+      ? { threadId: thread.thread.id, turn: turn.turn }
+      : await proxy.waitForTurn(thread.thread.id, turn.turn.id);
+    if (completion.turn?.status !== "completed") {
+      throw new Error(completion.turn?.error?.message || `Codex turn ended with status: ${completion.turn?.status || "unknown"}.`);
+    }
+    const text = proxy.getAgentMessages(thread.thread.id, turn.turn.id).join("\n\n").trim();
+    if (!text) throw new Error("Codex returned an empty model response.");
+    return { text, modelUsed: input.model || thread.model || "Codex" };
+  });
 }
 
 async function initializeProxy(proxy: CodexProxy): Promise<void> {

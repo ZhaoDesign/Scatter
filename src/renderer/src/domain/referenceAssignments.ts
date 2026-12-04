@@ -1,4 +1,4 @@
-import type { ScatterEdge, ScatterNode, TaskReferenceAssignment } from "../../../shared/types";
+import type { Attachment, ScatterEdge, ScatterNode, TaskReferenceAssignment } from "../../../shared/types";
 
 /** Alias must be `@图<digits>` for images or `@视频<digits>` for videos. */
 const ALIAS_PATTERN = /^@(图|视频)\d+$/;
@@ -28,11 +28,33 @@ export function depthOutputVideoIds(nodes: ScatterNode[], edges: ScatterEdge[]):
   for (const edge of edges) {
     const source = nodes.find((node) => node.id === edge.source);
     const target = nodes.find((node) => node.id === edge.target);
-    if (source?.data.nodeKind === "depth-conversion" && target?.data.nodeKind === "video-reference") {
+    if (source?.data.nodeKind === "depth-conversion" && target && mediaKindOf(target) === "video") {
       ids.add(edge.target);
     }
   }
   return ids;
+}
+
+export function isLegacyTargetMediaTitle(title: string | undefined, kind: "image" | "video"): boolean {
+  if (!title) return false;
+  const baseTitle = title.trim().replace(/[（(][^）)]*[）)]\s*$/, "").trim();
+  return kind === "image"
+    ? baseTitle === "目标写真" || baseTitle === "目标照片" || baseTitle === "目标图片"
+    : baseTitle === "目标视频";
+}
+
+export function isTargetMediaNode(
+  node: Pick<ScatterNode, "id" | "data">,
+  nodes: ScatterNode[] = [],
+  edges: ScatterEdge[] = []
+): boolean {
+  if (!isMediaNode(node)) return false;
+  if (node.data.mediaRole === "target") return true;
+  if (node.data.mediaRole === "reference") return false;
+  const kind = mediaKindOf(node);
+  if (!kind || kind === "audio") return false;
+  if (isLegacyTargetMediaTitle(node.data.title, kind)) return true;
+  return kind === "video" && targetAnalysisVideoIds(nodes, edges).has(node.id);
 }
 
 /** Video-reference nodes that feed a depth conversion (analysis source, never numbered). */
@@ -41,21 +63,26 @@ export function analysisSourceVideoIds(nodes: ScatterNode[], edges: ScatterEdge[
   for (const edge of edges) {
     const target = nodes.find((node) => node.id === edge.target);
     const source = nodes.find((node) => node.id === edge.source);
-    if (target?.data.nodeKind === "depth-conversion" && source?.data.nodeKind === "video-reference") {
+    if (target?.data.nodeKind === "depth-conversion" && source && mediaKindOf(source) === "video") {
       ids.add(edge.source);
     }
   }
   return ids;
 }
 
-/** Target videos that are wired to an analysis or comparison stage are never generation references. */
+/** Explicit target videos and legacy analysis-connected targets are never generation references. */
 export function targetAnalysisVideoIds(nodes: ScatterNode[], edges: ScatterEdge[]): Set<string> {
   const ids = new Set<string>();
+  for (const node of nodes) {
+    if (mediaKindOf(node) !== "video" || node.data.mediaRole === "reference") continue;
+    if (node.data.mediaRole === "target" || isLegacyTargetMediaTitle(node.data.title, "video")) ids.add(node.id);
+  }
   for (const edge of edges) {
     if (edge.targetHandle) continue;
     const source = nodes.find((node) => node.id === edge.source);
     const target = nodes.find((node) => node.id === edge.target);
-    if (source?.data.nodeKind === "video-reference"
+    if (source && mediaKindOf(source) === "video"
+      && source.data.mediaRole !== "reference"
       && (target?.data.nodeKind === "replication-analysis" || target?.data.nodeKind === "replication-comparison")) {
       ids.add(source.id);
     }
@@ -63,12 +90,41 @@ export function targetAnalysisVideoIds(nodes: ScatterNode[], edges: ScatterEdge[
   return ids;
 }
 
-export function isMediaNode(node: ScatterNode | undefined): boolean {
-  return Boolean(node && (node.data.nodeKind === "image-reference" || node.data.nodeKind === "video-reference"));
+export function isMediaNode(node: Pick<ScatterNode, "id" | "data"> | undefined): boolean {
+  return Boolean(node && (node.data.nodeKind === "media-reference" || node.data.nodeKind === "image-reference" || node.data.nodeKind === "video-reference" || node.data.nodeKind === "audio-reference"));
 }
 
-export function mediaKindOf(node: ScatterNode): "image" | "video" {
-  return node.data.nodeKind === "image-reference" ? "image" : "video";
+const AUDIO_EXTENSIONS = /\.(aac|aiff?|flac|m4a|mp3|oga|ogg|opus|wav|wma)$/i;
+const VIDEO_EXTENSIONS = /\.(mp4|mov|m4v|webm|avi|mkv)$/i;
+const IMAGE_EXTENSIONS = /\.(png|jpe?g|webp|gif|avif|svg|bmp|tiff?)$/i;
+
+/** Infer legacy attachments whose persisted kind predates audio support. */
+export function mediaKindOfAttachment(attachment: Pick<Attachment, "kind" | "mime" | "originalName">): "image" | "video" | "audio" | null {
+  if (attachment.kind === "image" || attachment.kind === "video" || attachment.kind === "audio") return attachment.kind;
+  if (attachment.mime.startsWith("image/")) return "image";
+  if (attachment.mime.startsWith("video/")) return "video";
+  if (attachment.mime.startsWith("audio/")) return "audio";
+  if (AUDIO_EXTENSIONS.test(attachment.originalName)) return "audio";
+  if (VIDEO_EXTENSIONS.test(attachment.originalName)) return "video";
+  if (IMAGE_EXTENSIONS.test(attachment.originalName)) return "image";
+  return null;
+}
+
+export function mediaKindOf(node: Pick<ScatterNode, "data"> | undefined): "image" | "video" | "audio" | null {
+  if (!node) return null;
+  if (node.data.nodeKind === "image-reference") return "image";
+  if (node.data.nodeKind === "video-reference") return "video";
+  if (node.data.nodeKind === "audio-reference") return "audio";
+  const attachmentKind = node.data.attachments.map(mediaKindOfAttachment).find((kind) => kind !== null);
+  return node.data.mediaKind || (attachmentKind === "image" || attachmentKind === "video" || attachmentKind === "audio" ? attachmentKind : null);
+}
+
+export function isImageMediaNode(node: ScatterNode | undefined): boolean {
+  return Boolean(node && isMediaNode(node) && mediaKindOf(node) === "image");
+}
+
+export function isVideoMediaNode(node: ScatterNode | undefined): boolean {
+  return Boolean(node && isMediaNode(node) && mediaKindOf(node) === "video");
 }
 
 /**
@@ -81,10 +137,11 @@ export function canUseGenerationMedia(
   isVideo: boolean,
   isAnalysisSource: boolean,
   isDepthOutput: boolean,
-  requireDepthVideo = false
+  requireDepthVideo = false,
+  forceReference = false
 ): boolean {
-  if (assignment?.analysisOnly) return false;
-  if (isAnalysisSource && !isDepthOutput) return false;
+  if (assignment?.analysisOnly && !(forceReference && assignment.analysisOnlyManual === undefined)) return false;
+  if (isAnalysisSource && !isDepthOutput && !forceReference) return false;
   if (isVideo && requireDepthVideo && !isDepthOutput) return false;
   return true;
 }
@@ -382,6 +439,7 @@ export function normalizeTaskAssignments(
   for (const mediaNode of connected) {
     if (next[mediaNode.id]) continue;
     const kind = mediaKindOf(mediaNode);
+    if (!kind || kind === "audio") continue;
     const auto = kind === "video" && autoAnalysisIds.has(mediaNode.id);
     const alias = kind === "video" && auto
       ? ""

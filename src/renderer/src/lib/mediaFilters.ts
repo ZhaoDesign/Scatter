@@ -1,6 +1,6 @@
 import type { Attachment, AttachmentSource } from "../../../shared/types";
 
-export type MediaKindFilter = "all" | "image" | "video";
+export type MediaKindFilter = "all" | "image" | "video" | "audio";
 export type MediaSourceFilter = "all" | "generated" | "uploaded";
 export type MediaTimeFilter = "all" | "7d" | "30d" | "90d" | "custom";
 export type MediaSort = "newest" | "oldest";

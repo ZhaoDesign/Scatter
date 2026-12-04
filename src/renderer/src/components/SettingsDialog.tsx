@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import * as RadixDialog from "@radix-ui/react-dialog";
 import * as RadixDropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
@@ -8,6 +8,8 @@ import {
   type GeminiApiKeyErrorCode,
   type GeminiApiKeyStatus,
   type LanguagePreference,
+  type ModelCallProvider,
+  type ModelCallModelOption,
   type ViggleApiKeyStatus,
   type PixverseAccountSwitchError,
   type PixverseAuthStatus,
@@ -16,6 +18,7 @@ import {
 import { useI18n } from "../lib/i18n";
 import { DropdownMenu, DropdownMenuItem } from "./ui/dropdown-menu";
 import { IconButton } from "./ui/icon-button";
+import { Icon } from "./ui/icon";
 import { KitButton } from "./ui/kit-button";
 import { SelectTrigger } from "./ui/select";
 import { Switch } from "./ui/switch";
@@ -87,19 +90,6 @@ const geminiStrings: Record<LanguagePreference, GeminiCopy> = {
   }
 };
 
-// TODO(style): app.css 不在本轮改动范围内，先内联最小样式，后续迁入统一 token。
-const geminiKeyInputStyle: CSSProperties = {
-  width: "100%",
-  padding: "8px 10px",
-  border: "1px solid var(--color-border-divider)",
-  borderRadius: "var(--radius-md)",
-  background: "var(--color-background-input)",
-  color: "var(--color-text)",
-  fontSize: "var(--text-14)",
-  lineHeight: "var(--line-14)",
-  outline: "none"
-};
-
 export type SettingsValues = AppSettings;
 
 interface SettingsDialogProps extends SettingsValues {
@@ -154,15 +144,87 @@ function SettingsSelect<TValue extends string>({
   );
 }
 
+function imageModelProvider(label: string): { id: string; name: string; mark: string } {
+  const normalized = label.toLocaleLowerCase();
+  if (/gpt|openai/.test(normalized)) return { id: "openai", name: "OpenAI", mark: "O" };
+  if (/nano|gemini|imagen/.test(normalized)) return { id: "google", name: "Google", mark: "G" };
+  if (/qwen|tongyi/.test(normalized)) return { id: "alibaba", name: "Alibaba", mark: "Q" };
+  if (/seedream/.test(normalized)) return { id: "bytedance", name: "ByteDance", mark: "S" };
+  if (/kling/.test(normalized)) return { id: "kling", name: "Kling", mark: "K" };
+  if (/pixverse/.test(normalized)) return { id: "pixverse", name: "PixVerse", mark: "P" };
+  return { id: "other", name: "Other models", mark: "AI" };
+}
+
+function ImageModelPicker({
+  options,
+  value,
+  onChange,
+  ariaLabel,
+  currentLabel,
+  allLabel
+}: {
+  options: Array<SettingsOption<string>>;
+  value: string;
+  onChange: (value: string) => void;
+  ariaLabel: string;
+  currentLabel: string;
+  allLabel: string;
+}): ReactElement {
+  const selected = options.find((option) => option.value === value) ?? options[0];
+  const selectedProvider = imageModelProvider(selected?.label || value);
+  const grouped = new Map<string, { provider: ReturnType<typeof imageModelProvider>; models: Array<SettingsOption<string>> }>();
+  for (const option of options) {
+    const provider = imageModelProvider(option.label);
+    const group = grouped.get(provider.id) || { provider, models: [] };
+    group.models.push(option);
+    grouped.set(provider.id, group);
+  }
+  const renderOption = (option: SettingsOption<string>): ReactElement => {
+    const provider = imageModelProvider(option.label);
+    const isSelected = option.value === value;
+    return <RadixDropdownMenu.Item key={option.value} className={`settings-image-model-option ${isSelected ? "is-selected" : ""}`} onSelect={() => onChange(option.value)}>
+      <span className="settings-image-model-mark" data-provider={provider.id} aria-hidden="true">{provider.mark}</span>
+      <span className="settings-image-model-option-copy"><strong title={option.label}>{option.label}</strong><small>{provider.name}</small></span>
+      {isSelected ? <Icon className="settings-image-model-check" name="check-md" size={16} /> : null}
+    </RadixDropdownMenu.Item>;
+  };
+
+  return <RadixDropdownMenu.Root>
+    <RadixDropdownMenu.Trigger asChild>
+      <button className="settings-image-model-trigger" type="button" aria-label={ariaLabel}>
+        <span className="settings-image-model-mark" data-provider={selectedProvider.id} aria-hidden="true">{selectedProvider.mark}</span>
+        <span title={selected?.label || value}>{selected?.label || value}</span>
+        <Icon name="chevron-down" size={15} />
+      </button>
+    </RadixDropdownMenu.Trigger>
+    <RadixDropdownMenu.Portal>
+      <RadixDropdownMenu.Content className="settings-image-model-menu" sideOffset={6} align="end">
+        {selected ? <section className="settings-image-model-group"><h4>{currentLabel}</h4>{renderOption(selected)}</section> : null}
+        <section className="settings-image-model-group">
+          <h4>{allLabel}</h4>
+          {[...grouped.values()].sort((a, b) => a.provider.name.localeCompare(b.provider.name)).map((group) => <div className="settings-image-model-provider" key={group.provider.id}>
+            <div className="settings-image-model-provider-heading"><span className="settings-image-model-mark" data-provider={group.provider.id} aria-hidden="true">{group.provider.mark}</span><strong>{group.provider.name}</strong></div>
+            {group.models.map(renderOption)}
+          </div>)}
+        </section>
+      </RadixDropdownMenu.Content>
+    </RadixDropdownMenu.Portal>
+  </RadixDropdownMenu.Root>;
+}
+
 export function SettingsDialog({
   assistantProvider,
   assistantProviderOnboardingCompleted,
+  modelCallDefaultProvider,
+  modelCallDefaultModel,
+  modelCallDefaultBaseUrl,
   language,
   onOpenChange,
   onPreview,
   onSave,
   open,
   pixverseImageDefaultModel,
+  pixverseHiddenModels,
   showTranslucentBackground = true,
   themePreference,
   translucentBackground
@@ -173,7 +235,14 @@ export function SettingsDialog({
   const [draftLanguage, setDraftLanguage] = useState(language);
   const [draftTranslucentBackground, setDraftTranslucentBackground] = useState(translucentBackground);
   const [draftAssistantProvider, setDraftAssistantProvider] = useState(assistantProvider);
+  const [draftModelCallDefaultProvider, setDraftModelCallDefaultProvider] = useState<ModelCallProvider>(modelCallDefaultProvider);
+  const [draftModelCallDefaultModel, setDraftModelCallDefaultModel] = useState(modelCallDefaultModel);
+  const [draftModelCallDefaultBaseUrl, setDraftModelCallDefaultBaseUrl] = useState(modelCallDefaultBaseUrl);
+  const [defaultModelOptions, setDefaultModelOptions] = useState<ModelCallModelOption[]>([]);
+  const [isLoadingDefaultModelOptions, setIsLoadingDefaultModelOptions] = useState(false);
+  const [activeCategory, setActiveCategory] = useState<"general" | "imageModels" | "aiModels" | "integrations">("general");
   const [draftPixverseImageDefaultModel, setDraftPixverseImageDefaultModel] = useState(pixverseImageDefaultModel);
+  const [draftPixverseHiddenModels, setDraftPixverseHiddenModels] = useState(pixverseHiddenModels);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [pixverseAuthStatus, setPixverseAuthStatus] = useState<PixverseAuthStatus | null>(null);
@@ -181,6 +250,7 @@ export function SettingsDialog({
   const [isSwitchingPixverse, setIsSwitchingPixverse] = useState(false);
   const [pixverseError, setPixverseError] = useState<string | null>(null);
   const [pixverseImageModels, setPixverseImageModels] = useState<Array<SettingsOption<string>>>([]);
+  const [pixverseCliModels, setPixverseCliModels] = useState<Array<SettingsOption<string>>>([]);
   const [isLoadingPixverseModels, setIsLoadingPixverseModels] = useState(false);
   // Key material is held only as a transient input buffer. It is never added to
   // `saveValues`, never previewed and cleared whenever the dialog closes.
@@ -190,6 +260,14 @@ export function SettingsDialog({
   const [isSavingGeminiKey, setIsSavingGeminiKey] = useState(false);
   const [isClearingGeminiKey, setIsClearingGeminiKey] = useState(false);
   const [geminiKeyError, setGeminiKeyError] = useState<string | null>(null);
+  const [compatibleKeyStatus, setCompatibleKeyStatus] = useState<GeminiApiKeyStatus | null>(null);
+  const [draftCompatibleKey, setDraftCompatibleKey] = useState("");
+  const [isSavingCompatibleKey, setIsSavingCompatibleKey] = useState(false);
+  const [compatibleKeyError, setCompatibleKeyError] = useState<string | null>(null);
+  const [anthropicKeyStatus, setAnthropicKeyStatus] = useState<GeminiApiKeyStatus | null>(null);
+  const [draftAnthropicKey, setDraftAnthropicKey] = useState("");
+  const [isSavingAnthropicKey, setIsSavingAnthropicKey] = useState(false);
+  const [anthropicKeyError, setAnthropicKeyError] = useState<string | null>(null);
   const [viggleKeyStatus, setViggleKeyStatus] = useState<ViggleApiKeyStatus | null>(null);
   const [draftViggleKey, setDraftViggleKey] = useState("");
   const [isCheckingViggleKey, setIsCheckingViggleKey] = useState(false);
@@ -198,6 +276,11 @@ export function SettingsDialog({
   const [viggleKeyError, setViggleKeyError] = useState<string | null>(null);
   const [viggleBalance, setViggleBalance] = useState<number | null>(null);
   const [isCheckingViggleBalance, setIsCheckingViggleBalance] = useState(false);
+  const [githubTokenStatus, setGithubTokenStatus] = useState<GeminiApiKeyStatus | null>(null);
+  const [draftGithubToken, setDraftGithubToken] = useState("");
+  const [isSavingGithubToken, setIsSavingGithubToken] = useState(false);
+  const [isClearingGithubToken, setIsClearingGithubToken] = useState(false);
+  const [githubTokenError, setGithubTokenError] = useState<string | null>(null);
   const hasInitializedDraftForOpenRef = useRef(false);
   const themeOptions: Array<SettingsOption<ThemePreference>> = [
     { label: t("settings.theme.system"), value: "system" },
@@ -212,6 +295,12 @@ export function SettingsDialog({
     { label: t("settings.assistantProvider.codex"), value: "codex" },
     { label: t("settings.assistantProvider.claudeCli"), value: "claude-cli" }
   ];
+  const modelCallProviderOptions: Array<SettingsOption<ModelCallProvider>> = [
+    { label: t("workflow.modelCallProvider.codex"), value: "codex" },
+    { label: t("workflow.modelCallProvider.gemini"), value: "gemini" },
+    { label: t("workflow.modelCallProvider.compatible"), value: "openai-compatible" },
+    { label: t("workflow.modelCallProvider.anthropic"), value: "anthropic" }
+  ];
 
   useEffect(() => {
     if (!open) {
@@ -219,8 +308,14 @@ export function SettingsDialog({
       // Never leave pasted key material in renderer memory after closing.
       setDraftGeminiKey("");
       setGeminiKeyError(null);
+      setDraftCompatibleKey("");
+      setCompatibleKeyError(null);
+      setDraftAnthropicKey("");
+      setAnthropicKeyError(null);
       setDraftViggleKey("");
       setViggleKeyError(null);
+      setDraftGithubToken("");
+      setGithubTokenError(null);
       return;
     }
     if (hasInitializedDraftForOpenRef.current) return;
@@ -229,9 +324,33 @@ export function SettingsDialog({
     setDraftLanguage(language);
     setDraftTranslucentBackground(translucentBackground);
     setDraftAssistantProvider(assistantProvider);
+    setDraftModelCallDefaultProvider(modelCallDefaultProvider);
+    setDraftModelCallDefaultModel(modelCallDefaultModel);
+    setDraftModelCallDefaultBaseUrl(modelCallDefaultBaseUrl);
+    setActiveCategory("general");
     setDraftPixverseImageDefaultModel(pixverseImageDefaultModel);
+    setDraftPixverseHiddenModels(pixverseHiddenModels);
     setSaveError(null);
-  }, [assistantProvider, language, open, pixverseImageDefaultModel, themePreference, translucentBackground]);
+  }, [assistantProvider, language, modelCallDefaultBaseUrl, modelCallDefaultModel, modelCallDefaultProvider, open, pixverseHiddenModels, pixverseImageDefaultModel, themePreference, translucentBackground]);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    setIsLoadingDefaultModelOptions(true);
+    void window.scatter.getModelCallCatalog({
+      provider: draftModelCallDefaultProvider,
+      baseUrl: draftModelCallDefaultBaseUrl
+    }).then((result) => {
+      if (active) setDefaultModelOptions(result.models);
+    }).catch(() => {
+      if (active) setDefaultModelOptions([]);
+    }).finally(() => {
+      if (active) setIsLoadingDefaultModelOptions(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [open, draftModelCallDefaultBaseUrl, draftModelCallDefaultProvider, geminiKeyStatus?.configured, compatibleKeyStatus?.configured, anthropicKeyStatus?.configured]);
 
   useEffect(() => {
     if (!open) return;
@@ -257,17 +376,31 @@ export function SettingsDialog({
     if (!open) return;
     let active = true;
     setIsLoadingPixverseModels(true);
-    void window.scatter.getPixverseCapabilities("image")
-      .then(({ capabilities }) => {
-        if (!active) return;
-        setPixverseImageModels((capabilities?.models || []).map((model) => ({ label: model.displayName, value: model.id })));
-      })
-      .catch(() => {
-        if (active) setPixverseImageModels([]);
-      })
-      .finally(() => {
-        if (active) setIsLoadingPixverseModels(false);
-      });
+    void Promise.all(["image", "video", "reference"] as const).then(async (modes) => {
+      const results = await Promise.all(modes.map(async (mode) => {
+        try {
+          return (await window.scatter.getPixverseCapabilities(mode)).capabilities?.models || [];
+        } catch {
+          return [];
+        }
+      }));
+      if (!active) return;
+      setPixverseImageModels(results[0].map((model) => ({ label: model.displayName, value: model.id })));
+      const uniqueModels = new Map<string, SettingsOption<string>>();
+      for (const models of results) {
+        for (const model of models) {
+          if (!uniqueModels.has(model.id)) uniqueModels.set(model.id, { label: model.displayName, value: model.id });
+        }
+      }
+      setPixverseCliModels([...uniqueModels.values()].sort((a, b) => a.label.localeCompare(b.label)));
+    }).catch(() => {
+      if (active) {
+        setPixverseImageModels([]);
+        setPixverseCliModels([]);
+      }
+    }).finally(() => {
+      if (active) setIsLoadingPixverseModels(false);
+    });
     return () => {
       active = false;
     };
@@ -276,7 +409,10 @@ export function SettingsDialog({
   useEffect(() => {
     if (!open) return;
     void refreshGeminiKeyStatus();
+    void refreshCompatibleKeyStatus();
+    void refreshAnthropicKeyStatus();
     void refreshViggleKeyStatus();
+    void refreshGithubTokenStatus();
   }, [open]);
 
   const pixverseImageModelOptions = useMemo(() => {
@@ -297,9 +433,13 @@ export function SettingsDialog({
       translucentBackground: draftTranslucentBackground,
       assistantProvider: draftAssistantProvider,
       assistantProviderOnboardingCompleted,
-      pixverseImageDefaultModel: draftPixverseImageDefaultModel
+      modelCallDefaultProvider: draftModelCallDefaultProvider,
+      modelCallDefaultModel: draftModelCallDefaultModel.trim(),
+      modelCallDefaultBaseUrl: draftModelCallDefaultBaseUrl.trim(),
+      pixverseImageDefaultModel: draftPixverseImageDefaultModel,
+      pixverseHiddenModels: draftPixverseHiddenModels
     }),
-    [assistantProviderOnboardingCompleted, draftAssistantProvider, draftLanguage, draftPixverseImageDefaultModel, draftThemePreference, draftTranslucentBackground]
+    [assistantProviderOnboardingCompleted, draftAssistantProvider, draftLanguage, draftModelCallDefaultBaseUrl, draftModelCallDefaultModel, draftModelCallDefaultProvider, draftPixverseHiddenModels, draftPixverseImageDefaultModel, draftThemePreference, draftTranslucentBackground]
   );
 
   useEffect(() => {
@@ -364,6 +504,82 @@ export function SettingsDialog({
       setGeminiKeyStatus({ configured: false, encryptionAvailable: false });
     } finally {
       setIsCheckingGeminiKey(false);
+    }
+  }
+
+  async function refreshCompatibleKeyStatus(): Promise<void> {
+    try {
+      setCompatibleKeyStatus(await window.scatter.getModelProviderKeyStatus("openai-compatible"));
+    } catch {
+      setCompatibleKeyStatus({ configured: false, encryptionAvailable: false });
+    }
+  }
+
+  async function refreshAnthropicKeyStatus(): Promise<void> {
+    try {
+      setAnthropicKeyStatus(await window.scatter.getModelProviderKeyStatus("anthropic"));
+    } catch {
+      setAnthropicKeyStatus({ configured: false, encryptionAvailable: false });
+    }
+  }
+
+  async function saveCompatibleKey(): Promise<void> {
+    if (!draftCompatibleKey.trim()) return;
+    setIsSavingCompatibleKey(true);
+    setCompatibleKeyError(null);
+    try {
+      const result = await window.scatter.setModelProviderApiKey("openai-compatible", draftCompatibleKey.trim());
+      setCompatibleKeyStatus(result.status);
+      if (result.ok) setDraftCompatibleKey("");
+      else setCompatibleKeyError(result.error || t("settings.saveFailed"));
+    } catch {
+      setCompatibleKeyError(t("settings.saveFailed"));
+    } finally {
+      setIsSavingCompatibleKey(false);
+    }
+  }
+
+  async function clearCompatibleKey(): Promise<void> {
+    setIsSavingCompatibleKey(true);
+    setCompatibleKeyError(null);
+    try {
+      const result = await window.scatter.clearModelProviderApiKey("openai-compatible");
+      setCompatibleKeyStatus(result.status);
+      if (!result.ok) setCompatibleKeyError(result.error || t("settings.saveFailed"));
+    } catch {
+      setCompatibleKeyError(t("settings.saveFailed"));
+    } finally {
+      setIsSavingCompatibleKey(false);
+    }
+  }
+
+  async function saveAnthropicKey(): Promise<void> {
+    if (!draftAnthropicKey.trim()) return;
+    setIsSavingAnthropicKey(true);
+    setAnthropicKeyError(null);
+    try {
+      const result = await window.scatter.setModelProviderApiKey("anthropic", draftAnthropicKey.trim());
+      setAnthropicKeyStatus(result.status);
+      if (result.ok) setDraftAnthropicKey("");
+      else setAnthropicKeyError(result.error || t("settings.saveFailed"));
+    } catch {
+      setAnthropicKeyError(t("settings.saveFailed"));
+    } finally {
+      setIsSavingAnthropicKey(false);
+    }
+  }
+
+  async function clearAnthropicKey(): Promise<void> {
+    setIsSavingAnthropicKey(true);
+    setAnthropicKeyError(null);
+    try {
+      const result = await window.scatter.clearModelProviderApiKey("anthropic");
+      setAnthropicKeyStatus(result.status);
+      if (!result.ok) setAnthropicKeyError(result.error || t("settings.saveFailed"));
+    } catch {
+      setAnthropicKeyError(t("settings.saveFailed"));
+    } finally {
+      setIsSavingAnthropicKey(false);
     }
   }
 
@@ -465,6 +681,45 @@ export function SettingsDialog({
     }
   }
 
+  async function refreshGithubTokenStatus(): Promise<void> {
+    try {
+      setGithubTokenStatus(await window.scatter.getGitHubGistTokenStatus());
+    } catch {
+      setGithubTokenStatus({ configured: false, encryptionAvailable: false });
+    }
+  }
+
+  async function saveGithubToken(): Promise<void> {
+    if (!draftGithubToken.trim()) return;
+    setIsSavingGithubToken(true);
+    setGithubTokenError(null);
+    try {
+      const result = await window.scatter.setGitHubGistToken(draftGithubToken.trim());
+      setGithubTokenStatus(result.status);
+      if (result.ok) setDraftGithubToken("");
+      else setGithubTokenError(result.error === "invalid-key" ? t("settings.github.error.invalid") : t("settings.github.error.save"));
+    } catch {
+      setGithubTokenError(t("settings.github.error.save"));
+    } finally {
+      setIsSavingGithubToken(false);
+    }
+  }
+
+  async function clearGithubToken(): Promise<void> {
+    setIsClearingGithubToken(true);
+    setGithubTokenError(null);
+    try {
+      const result = await window.scatter.clearGitHubGistToken();
+      setGithubTokenStatus(result.status);
+      if (result.ok) setDraftGithubToken("");
+      else setGithubTokenError(t("settings.github.error.clear"));
+    } catch {
+      setGithubTokenError(t("settings.github.error.clear"));
+    } finally {
+      setIsClearingGithubToken(false);
+    }
+  }
+
   const viggleKeyUpdatedAt =
     viggleKeyStatus?.configured && viggleKeyStatus.updatedAt
       ? new Date(viggleKeyStatus.updatedAt).toLocaleDateString(i18nLanguage === "zh" ? "zh-CN" : "en-US")
@@ -544,7 +799,7 @@ export function SettingsDialog({
     <RadixDialog.Root open={open} onOpenChange={onOpenChange}>
       <RadixDialog.Portal>
         <RadixDialog.Overlay className="settings-dialog-overlay" />
-        <RadixDialog.Content className="settings-dialog-content" aria-describedby={undefined}>
+        <RadixDialog.Content className="settings-dialog-content app-settings-dialog" aria-describedby={undefined}>
           <header className="settings-dialog-header">
             <RadixDialog.Title className="settings-dialog-title">{t("settings.title")}</RadixDialog.Title>
             <RadixDialog.Close asChild>
@@ -552,7 +807,21 @@ export function SettingsDialog({
             </RadixDialog.Close>
           </header>
 
-          <div className="settings-dialog-body">
+          <div className="settings-dialog-body app-settings-dialog-body">
+            <nav className="settings-category-nav" aria-label={t("settings.title")}>
+              {([
+                ["general", "settings.category.general"],
+                ["imageModels", "settings.category.imageModels"],
+                ["aiModels", "settings.category.aiModels"],
+                ["integrations", "settings.category.integrations"]
+              ] as const).map(([category, label]) => (
+                <button className={`settings-category-button ${activeCategory === category ? "is-selected" : ""}`} type="button" key={category} aria-current={activeCategory === category ? "page" : undefined} onClick={() => setActiveCategory(category)}>
+                  {t(label)}
+                </button>
+              ))}
+            </nav>
+            <div className="settings-category-content">
+            <div className="settings-category-panel" hidden={activeCategory !== "general"}>
             <div className="settings-dialog-row">
               <span className="settings-dialog-row-label">{t("settings.theme")}</span>
               <SettingsSelect ariaLabel={t("settings.theme")} options={themeOptions} value={draftThemePreference} onChange={setDraftThemePreference} />
@@ -576,8 +845,9 @@ export function SettingsDialog({
                 <Switch checked={draftTranslucentBackground} onCheckedChange={setDraftTranslucentBackground} />
               </div>
             ) : null}
+            </div>
 
-            <section className="settings-dialog-pixverse" aria-labelledby="settings-dialog-pixverse-title">
+            <section className="settings-dialog-pixverse" hidden={activeCategory !== "imageModels"} aria-labelledby="settings-dialog-pixverse-title">
               <div className="settings-dialog-pixverse-heading">
                 <h3 id="settings-dialog-pixverse-title">{t("settings.pixverse.title")}</h3>
                 <span className={`settings-dialog-pixverse-status ${pixverseStatusTone}`} role="status">
@@ -587,11 +857,13 @@ export function SettingsDialog({
               <p className="settings-dialog-pixverse-description">{t("settings.pixverse.description")}</p>
               <div className="settings-dialog-row settings-dialog-pixverse-default-model">
                 <span className="settings-dialog-row-label">{t("settings.pixverse.defaultImageModel")}</span>
-                <SettingsSelect
+                <ImageModelPicker
                   ariaLabel={t("settings.pixverse.defaultImageModel")}
                   options={pixverseImageModelOptions}
                   value={draftPixverseImageDefaultModel}
                   onChange={setDraftPixverseImageDefaultModel}
+                  currentLabel={t("settings.pixverse.imageModelCurrent")}
+                  allLabel={t("settings.pixverse.imageModelAll")}
                 />
               </div>
               <p className="settings-dialog-pixverse-description">
@@ -601,6 +873,32 @@ export function SettingsDialog({
                     ? t("settings.pixverse.defaultImageModelHint")
                     : t("settings.pixverse.modelsUnavailable")}
               </p>
+              <div className="settings-dialog-model-visibility">
+                <div className="settings-dialog-model-visibility-heading">
+                  <span>{t("settings.pixverse.modelVisibilityTitle")}</span>
+                  <span className="settings-dialog-model-visibility-count">{draftPixverseHiddenModels.length ? t("settings.pixverse.modelsHidden", { count: draftPixverseHiddenModels.length }) : t("settings.pixverse.allModelsVisible")}</span>
+                </div>
+                <p className="settings-dialog-pixverse-description">{t("settings.pixverse.modelVisibilityHint")}</p>
+                {isLoadingPixverseModels ? <p className="settings-dialog-pixverse-description">{t("settings.pixverse.modelsLoading")}</p> : pixverseCliModels.length ? (
+                  <div className="settings-dialog-model-list">
+                    {pixverseCliModels.map((model) => {
+                      const visible = !draftPixverseHiddenModels.includes(model.value);
+                      return (
+                        <div className="settings-dialog-model-row" key={model.value}>
+                          <span className="settings-dialog-model-name" title={model.label}>{model.label}</span>
+                          <Switch
+                            checked={visible}
+                            label={visible ? t("settings.pixverse.modelVisible") : t("settings.pixverse.modelHidden")}
+                            onCheckedChange={(checked) => setDraftPixverseHiddenModels((current) => checked
+                              ? current.filter((id) => id !== model.value)
+                              : [...new Set([...current, model.value])])}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : <p className="settings-dialog-pixverse-description">{t("settings.pixverse.modelsUnavailable")}</p>}
+              </div>
               <div className="settings-dialog-pixverse-controls">
                 <span className="settings-dialog-pixverse-account">
                   {pixverseAuthStatus?.authenticated && pixverseAuthStatus.accountLabel
@@ -635,7 +933,93 @@ export function SettingsDialog({
               {pixverseError ? <p className="settings-dialog-pixverse-error" role="alert">{pixverseError}</p> : null}
             </section>
 
-            <section className="settings-dialog-pixverse" aria-labelledby="settings-dialog-gemini-title">
+            <section className="settings-dialog-pixverse" hidden={activeCategory !== "aiModels"} aria-labelledby="settings-dialog-gemini-title">
+              <div className="settings-model-api-overview">
+                <h3>{t("settings.modelApi.compatibleTitle")}</h3>
+                <p>{t("settings.modelApi.compatibleDescription")}</p>
+              </div>
+              <section className="settings-model-api-key settings-model-api-defaults" aria-label={t("settings.modelApi.defaultTitle")}>
+                <div className="settings-dialog-pixverse-heading">
+                  <h3>{t("settings.modelApi.defaultTitle")}</h3>
+                </div>
+                <p className="settings-dialog-pixverse-description">{t("settings.modelApi.defaultHint")}</p>
+                <div className="settings-dialog-row">
+                  <span className="settings-dialog-row-label">{t("settings.modelApi.defaultProvider")}</span>
+                  <SettingsSelect
+                    ariaLabel={t("settings.modelApi.defaultProvider")}
+                    options={modelCallProviderOptions}
+                    value={draftModelCallDefaultProvider}
+                    onChange={(value) => {
+                      setDraftModelCallDefaultProvider(value);
+                      setDraftModelCallDefaultModel("");
+                      setDraftModelCallDefaultBaseUrl(value === "anthropic" ? "https://api.anthropic.com/v1" : value === "openai-compatible" ? "https://api.openai.com/v1" : "");
+                    }}
+                  />
+                </div>
+                {draftModelCallDefaultProvider === "openai-compatible" || draftModelCallDefaultProvider === "anthropic" ? (
+                  <label className="settings-model-api-default-control">
+                    <span>{t("workflow.modelCallBaseUrl")}</span>
+                    <input
+                      className="settings-dialog-api-key-input"
+                      type="url"
+                      value={draftModelCallDefaultBaseUrl}
+                      onChange={(event) => setDraftModelCallDefaultBaseUrl(event.currentTarget.value)}
+                      placeholder={draftModelCallDefaultProvider === "anthropic" ? "https://api.anthropic.com/v1" : "https://api.openai.com/v1"}
+                    />
+                  </label>
+                ) : null}
+                <label className="settings-model-api-default-control">
+                  <span>{t("settings.modelApi.defaultModel")}</span>
+                  <input
+                    className="settings-dialog-api-key-input"
+                    type="text"
+                    list="settings-model-call-default-options"
+                    value={draftModelCallDefaultModel}
+                    onChange={(event) => setDraftModelCallDefaultModel(event.currentTarget.value)}
+                    placeholder={isLoadingDefaultModelOptions ? t("workflow.modelCallModelsLoading") : t("settings.modelApi.defaultModelPlaceholder")}
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                  <datalist id="settings-model-call-default-options">
+                    {defaultModelOptions.map((model) => <option key={model.id} value={model.id}>{model.displayName}</option>)}
+                  </datalist>
+                </label>
+                <p className="settings-dialog-pixverse-description">
+                  {isLoadingDefaultModelOptions ? t("workflow.modelCallModelsLoading") : defaultModelOptions.length ? t("settings.modelApi.defaultModelHint") : t("settings.modelApi.defaultModelManualHint")}
+                </p>
+              </section>
+              <section className="settings-model-api-key" aria-label={t("workflow.modelCallApiKey")}>
+                <div className="settings-dialog-pixverse-heading">
+                  <h3>{t("workflow.modelCallApiKey")}</h3>
+                  <span className={`settings-dialog-pixverse-status ${compatibleKeyStatus?.configured ? "is-positive" : "is-neutral"}`}>
+                    {compatibleKeyStatus?.configured ? t("workflow.modelCallKeyConfigured") : t("workflow.modelCallKeyMissing")}
+                  </span>
+                </div>
+                <p className="settings-dialog-pixverse-description">{t("settings.modelApi.compatibleDescription")}</p>
+                <input className="settings-dialog-api-key-input" type="password" autoComplete="new-password" value={draftCompatibleKey} onChange={(event) => setDraftCompatibleKey(event.currentTarget.value)} placeholder={compatibleKeyStatus?.configured ? t("workflow.modelCallKeySavedPlaceholder") : t("workflow.modelCallKeyPlaceholder")} aria-label={t("workflow.modelCallApiKey")} />
+                {compatibleKeyStatus && !compatibleKeyStatus.encryptionAvailable ? <p className="settings-dialog-pixverse-description">{geminiCopy.encryptionHint}</p> : null}
+                <div className="settings-dialog-pixverse-actions">
+                  <KitButton filled={false} size="sm" disabled={!compatibleKeyStatus?.configured || isSavingCompatibleKey} onClick={() => void clearCompatibleKey()}>{t("workflow.modelCallKeyClear")}</KitButton>
+                  <KitButton filled size="sm" disabled={!draftCompatibleKey.trim() || !compatibleKeyStatus?.encryptionAvailable || isSavingCompatibleKey} onClick={() => void saveCompatibleKey()}>{isSavingCompatibleKey ? t("settings.saving") : t("settings.save")}</KitButton>
+                </div>
+                {compatibleKeyError ? <p className="settings-dialog-pixverse-error" role="alert">{compatibleKeyError}</p> : null}
+              </section>
+              <section className="settings-model-api-key" aria-label={t("settings.modelApi.anthropicTitle")}>
+                <div className="settings-dialog-pixverse-heading">
+                  <h3>{t("settings.modelApi.anthropicTitle")}</h3>
+                  <span className={`settings-dialog-pixverse-status ${anthropicKeyStatus?.configured ? "is-positive" : "is-neutral"}`}>
+                    {anthropicKeyStatus?.configured ? t("workflow.modelCallKeyConfigured") : t("workflow.modelCallKeyMissing")}
+                  </span>
+                </div>
+                <p className="settings-dialog-pixverse-description">{t("settings.modelApi.anthropicDescription")}</p>
+                <input className="settings-dialog-api-key-input" type="password" autoComplete="new-password" value={draftAnthropicKey} onChange={(event) => setDraftAnthropicKey(event.currentTarget.value)} placeholder={anthropicKeyStatus?.configured ? t("workflow.modelCallKeySavedPlaceholder") : t("workflow.modelCallKeyPlaceholder")} aria-label={t("settings.modelApi.anthropicTitle")} />
+                {anthropicKeyStatus && !anthropicKeyStatus.encryptionAvailable ? <p className="settings-dialog-pixverse-description">{geminiCopy.encryptionHint}</p> : null}
+                <div className="settings-dialog-pixverse-actions">
+                  <KitButton filled={false} size="sm" disabled={!anthropicKeyStatus?.configured || isSavingAnthropicKey} onClick={() => void clearAnthropicKey()}>{t("workflow.modelCallKeyClear")}</KitButton>
+                  <KitButton filled size="sm" disabled={!draftAnthropicKey.trim() || !anthropicKeyStatus?.encryptionAvailable || isSavingAnthropicKey} onClick={() => void saveAnthropicKey()}>{isSavingAnthropicKey ? t("settings.saving") : t("settings.save")}</KitButton>
+                </div>
+                {anthropicKeyError ? <p className="settings-dialog-pixverse-error" role="alert">{anthropicKeyError}</p> : null}
+              </section>
               <div className="settings-dialog-pixverse-heading">
                 <h3 id="settings-dialog-gemini-title">{geminiCopy.title}</h3>
                 <span className={`settings-dialog-pixverse-status ${geminiStatusTone}`} role="status">
@@ -645,11 +1029,11 @@ export function SettingsDialog({
               <p className="settings-dialog-pixverse-description">{geminiCopy.description}</p>
               <input
                 id="settings-dialog-gemini-key-input"
-                style={geminiKeyInputStyle}
+                className="settings-dialog-api-key-input"
                 type="password"
                 value={draftGeminiKey}
                 onChange={(event) => setDraftGeminiKey(event.target.value)}
-                placeholder={geminiCopy.keyPlaceholder}
+                placeholder={geminiKeyStatus?.configured ? t("workflow.modelCallKeySavedPlaceholder") : geminiCopy.keyPlaceholder}
                 aria-label={geminiCopy.keyAriaLabel}
                 autoComplete="off"
                 autoCorrect="off"
@@ -684,7 +1068,7 @@ export function SettingsDialog({
               {geminiKeyError ? <p className="settings-dialog-pixverse-error" role="alert">{geminiKeyError}</p> : null}
             </section>
 
-            <section className="settings-dialog-pixverse" aria-labelledby="settings-dialog-viggle-title">
+            <section className="settings-dialog-pixverse" hidden={activeCategory !== "integrations"} aria-labelledby="settings-dialog-viggle-title">
               <div className="settings-dialog-pixverse-heading">
                 <h3 id="settings-dialog-viggle-title">{t("settings.viggle.title")}</h3>
                 <span className={`settings-dialog-pixverse-status ${viggleStatusTone}`} role="status">
@@ -694,7 +1078,7 @@ export function SettingsDialog({
               <p className="settings-dialog-pixverse-description">{t("settings.viggle.description")}</p>
               <input
                 id="settings-dialog-viggle-key-input"
-                style={geminiKeyInputStyle}
+                className="settings-dialog-api-key-input"
                 type="password"
                 value={draftViggleKey}
                 onChange={(event) => setDraftViggleKey(event.target.value)}
@@ -742,6 +1126,40 @@ export function SettingsDialog({
               </div>
               {viggleKeyError ? <p className="settings-dialog-pixverse-error" role="alert">{viggleKeyError}</p> : null}
             </section>
+            <section className="settings-dialog-pixverse settings-github-integration" hidden={activeCategory !== "integrations"} aria-labelledby="settings-dialog-github-title">
+              <div className="settings-dialog-pixverse-heading">
+                <h3 id="settings-dialog-github-title">{t("settings.github.title")}</h3>
+                <span className={`settings-dialog-pixverse-status ${githubTokenStatus?.configured ? "is-positive" : "is-neutral"}`} role="status">
+                  {githubTokenStatus?.configured ? geminiCopy.statusConfigured : geminiCopy.statusNotConfigured}
+                </span>
+              </div>
+              <p className="settings-dialog-pixverse-description">{t("settings.github.description")}</p>
+              <p className="settings-dialog-pixverse-description">{t("settings.github.permission")}</p>
+              <input
+                className="settings-dialog-api-key-input"
+                type="password"
+                value={draftGithubToken}
+                onChange={(event) => setDraftGithubToken(event.currentTarget.value)}
+                placeholder={t("settings.github.placeholder")}
+                aria-label={t("settings.github.title")}
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
+                disabled={isSavingGithubToken || isClearingGithubToken}
+              />
+              {githubTokenStatus && !githubTokenStatus.encryptionAvailable ? <p className="settings-dialog-pixverse-description">{geminiCopy.encryptionHint}</p> : null}
+              <div className="settings-dialog-pixverse-actions">
+                <KitButton filled={false} size="sm" disabled={!githubTokenStatus?.configured || isSavingGithubToken || isClearingGithubToken} onClick={() => void clearGithubToken()}>
+                  {t("settings.github.clear")}
+                </KitButton>
+                <KitButton filled size="sm" disabled={!draftGithubToken.trim() || !githubTokenStatus?.encryptionAvailable || isSavingGithubToken || isClearingGithubToken} onClick={() => void saveGithubToken()}>
+                  {isSavingGithubToken ? geminiCopy.saving : t("settings.github.save")}
+                </KitButton>
+              </div>
+              {githubTokenError ? <p className="settings-dialog-pixverse-error" role="alert">{githubTokenError}</p> : null}
+            </section>
+            </div>
           </div>
 
           <footer className="settings-dialog-footer">
@@ -756,7 +1174,11 @@ export function SettingsDialog({
                   setDraftLanguage(defaultAppSettings.language);
                   setDraftTranslucentBackground(defaultAppSettings.translucentBackground);
                   setDraftAssistantProvider(defaultAppSettings.assistantProvider);
+                  setDraftModelCallDefaultProvider(defaultAppSettings.modelCallDefaultProvider);
+                  setDraftModelCallDefaultModel(defaultAppSettings.modelCallDefaultModel);
+                  setDraftModelCallDefaultBaseUrl(defaultAppSettings.modelCallDefaultBaseUrl);
                   setDraftPixverseImageDefaultModel(defaultAppSettings.pixverseImageDefaultModel);
+                  setDraftPixverseHiddenModels(defaultAppSettings.pixverseHiddenModels);
                 }}
               >
                 {t("settings.restoreDefaults")}

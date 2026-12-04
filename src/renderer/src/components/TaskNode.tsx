@@ -2,18 +2,14 @@ import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type R
 import { Handle, Position, useUpdateNodeInternals, type Node, type NodeProps } from "@xyflow/react";
 import * as RadixDropdownMenu from "@radix-ui/react-dropdown-menu";
 import { useShallow } from "zustand/react/shallow";
-import type { EffortLevel, ScatterNode, ScatterNodeData, TaskReferenceAssignment } from "../../../shared/types";
+import type { ScatterNode, ScatterNodeData, TaskReferenceAssignment } from "../../../shared/types";
 import { useI18n } from "../lib/i18n";
 import { shortcuts } from "../lib/shortcuts";
-import { effortLabelKey } from "../lib/translations";
 import { formatBytes } from "../lib/utils";
 import { useScatterStore } from "../store/scatterStore";
 import { ActionMenuItem } from "./ui/action-menu-item";
-import { DropdownMenu, DropdownMenuItem } from "./ui/dropdown-menu";
-import { DropdownTrigger } from "./ui/dropdown-trigger";
 import { IconButton } from "./ui/icon-button";
 import { Icon } from "./ui/icon";
-import { Switch } from "./ui/switch";
 import { TooltipAnchor } from "./ui/tooltip";
 import { UploadChip } from "./ui/upload-chip";
 import { AutoResizeTextarea } from "./ui/auto-resize-textarea";
@@ -23,8 +19,6 @@ import { WorkflowNode } from "./WorkflowNode";
 
 type TaskNodeProps = NodeProps<Node<ScatterNodeData, "task">>;
 type EditableField = "title" | "body";
-
-const effortOptions: EffortLevel[] = ["low", "medium", "high", "xhigh"];
 
 interface ReferenceMaterialRowProps {
   mediaNode: ScatterNode;
@@ -152,9 +146,12 @@ function fitTextareaHeight(textarea: HTMLTextAreaElement | null): boolean {
   return previousHeight !== nextHeight;
 }
 
-function GenericPromptOutput({ id, value, status, error }: { id: string; value: string; status?: ScatterNodeData["genericPromptStatus"]; error?: string }): ReactElement {
+function GenericPromptOutput({ id, value, status, error, onExpandPrompt }: { id: string; value: string; status?: ScatterNodeData["genericPromptStatus"]; error?: string; onExpandPrompt: (prompt: string) => void }): ReactElement {
   const { t } = useI18n();
   const [draft, setDraft] = useState(value);
+  const [isEditing, setIsEditing] = useState(false);
+  const editorRef = useRef<HTMLTextAreaElement>(null);
+  const clickTimerRef = useRef<number | null>(null);
   const editingRef = useRef(false);
   const composingRef = useRef(false);
   const initialStatusRef = useRef(status);
@@ -171,6 +168,17 @@ function GenericPromptOutput({ id, value, status, error }: { id: string; value: 
   useEffect(() => {
     if (!editingRef.current) setDraft(value);
   }, [value]);
+
+  useEffect(() => {
+    if (!isEditing) return;
+    editorRef.current?.focus();
+    const end = editorRef.current?.value.length ?? 0;
+    editorRef.current?.setSelectionRange(end, end);
+  }, [isEditing]);
+
+  useEffect(() => () => {
+    if (clickTimerRef.current !== null) window.clearTimeout(clickTimerRef.current);
+  }, []);
 
   const statusText = status === "generating"
     ? t("workflow.genericPromptRunning")
@@ -201,34 +209,82 @@ function GenericPromptOutput({ id, value, status, error }: { id: string; value: 
           </TooltipAnchor>
         </div>
       </div>
-      <AutoResizeTextarea
-        nodeId={id}
-        className="generic-prompt-output-editor nodrag nowheel"
-        value={draft}
-        placeholder={t("workflow.genericPromptOutputPlaceholder")}
-        disabled={status === "generating"}
-        onFocus={() => {
-          editingRef.current = true;
-          taskNodeActions?.beginNodeEdit();
-        }}
-        onChange={(event) => {
-          const next = event.currentTarget.value;
-          setDraft(next);
-          if (!composingRef.current) taskNodeActions?.updateNodeData(id, { genericPromptText: next });
-        }}
-        onCompositionStart={() => { composingRef.current = true; }}
-        onCompositionEnd={(event) => {
-          composingRef.current = false;
-          const next = event.currentTarget.value;
-          setDraft(next);
-          taskNodeActions?.updateNodeData(id, { genericPromptText: next });
-        }}
-        onBlur={() => {
-          editingRef.current = false;
-          if (draft !== value) taskNodeActions?.updateNodeData(id, { genericPromptText: draft });
-          taskNodeActions?.commitNodeEdit();
-        }}
-      />
+      {isEditing ? (
+        <AutoResizeTextarea
+          ref={editorRef}
+          nodeId={id}
+          className="generic-prompt-output-editor nodrag nowheel"
+          value={draft}
+          placeholder={t("workflow.genericPromptOutputPlaceholder")}
+          disabled={status === "generating"}
+          onFocus={() => {
+            editingRef.current = true;
+            taskNodeActions?.beginNodeEdit();
+          }}
+          onChange={(event) => {
+            const next = event.currentTarget.value;
+            setDraft(next);
+            if (!composingRef.current) taskNodeActions?.updateNodeData(id, { genericPromptText: next });
+          }}
+          onCompositionStart={() => { composingRef.current = true; }}
+          onCompositionEnd={(event) => {
+            composingRef.current = false;
+            const next = event.currentTarget.value;
+            setDraft(next);
+            taskNodeActions?.updateNodeData(id, { genericPromptText: next });
+          }}
+          onBlur={() => {
+            editingRef.current = false;
+            if (draft !== value) taskNodeActions?.updateNodeData(id, { genericPromptText: draft });
+            taskNodeActions?.commitNodeEdit();
+            setIsEditing(false);
+          }}
+        />
+      ) : (
+        <button
+          className={`generic-prompt-output-excerpt nodrag ${draft.trim() ? "" : "is-empty"}`}
+          type="button"
+          title={draft}
+          disabled={status === "generating"}
+          onClick={(event) => {
+            if (clickTimerRef.current !== null) window.clearTimeout(clickTimerRef.current);
+            if (event.detail >= 2) return;
+            clickTimerRef.current = window.setTimeout(() => {
+              clickTimerRef.current = null;
+              setIsEditing(true);
+            }, 500);
+          }}
+          onDoubleClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            if (clickTimerRef.current !== null) window.clearTimeout(clickTimerRef.current);
+            clickTimerRef.current = null;
+            onExpandPrompt(draft);
+          }}
+        >
+          {draft.trim() || t("workflow.genericPromptOutputPlaceholder")}
+        </button>
+      )}
+    </section>
+  );
+}
+
+function ExpandedPromptInline({ text, label, closeLabel, onClose }: { text: string; label: string; closeLabel: string; onClose: () => void }): ReactElement {
+  return (
+    <section
+      className="task-prompt-expanded nodrag nowheel"
+      aria-label={label}
+      onPointerDown={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          onClose();
+        }
+      }}
+    >
+      <div className="task-prompt-expanded-text">{text}</div>
+      <IconButton className="nodrag task-prompt-expanded-close" filled={false} icon="x" size="sm" aria-label={closeLabel} title={label} onClick={onClose} />
     </section>
   );
 }
@@ -248,28 +304,31 @@ function TaskNodeComponent({ id, data, selected }: TaskNodeProps): ReactElement 
   const isComposingRef = useRef(false);
   const pendingFinishAfterCompositionRef = useRef(false);
   const pendingNodeInternalsUpdateRef = useRef(false);
+  const promptClickTimerRef = useRef<number | null>(null);
   // Keep IME edits local until composition ends so store/autosave updates do not commit raw pinyin.
   const titleDraftRef = useRef(data.title);
   const bodyDraftRef = useRef(data.body);
-  const [effortMenuOpen, setEffortMenuOpen] = useState(false);
   const [editingField, setEditingField] = useState<EditableField | null>(null);
   const [titleDraft, setTitleDraft] = useState(data.title);
   const [bodyDraft, setBodyDraft] = useState(data.body);
+  const [expandedPrompt, setExpandedPrompt] = useState<{ text: string; source: "body" | "generic-output" } | null>(null);
+  const [copyFeedback, setCopyFeedback] = useState(false);
+  const copyFeedbackTimerRef = useRef<number | null>(null);
 
   const runMode = data.runMode || "flow";
+  const isPlainTextTask = !data.nodeKind || data.nodeKind === "task";
   const isRunning = useScatterStore((state) => state.runningNodeId === id);
-  const effort = data.effort || "xhigh";
   const isGenericPrompt = data.nodeKind === "generic-prompt";
+  const nodeIsRunning = isRunning || (isGenericPrompt && data.genericPromptStatus === "generating");
   const isSeedanceGeneration = data.nodeKind === "seedance-generation";
-  const effortLabel = t(effortLabelKey(effort));
   const hasBody = bodyDraft.trim().length > 0;
   const hasParent = useScatterStore((state) =>
     state.edges.some((edge) => edge.target === id && state.nodes.some((node) => node.id === edge.source))
   );
-  const canAcceptMediaReferences = !data.nodeKind || data.nodeKind === "task" || isGenericPrompt || isSeedanceGeneration;
   const hasChild = useScatterStore((state) =>
     state.edges.some((edge) => edge.source === id && state.nodes.some((node) => node.id === edge.target))
   );
+  const canAcceptMediaReferences = !isPlainTextTask && (isGenericPrompt || isSeedanceGeneration);
   const [referencesExpanded, setReferencesExpanded] = useState(true);
   const pendingInsertAliasRef = useRef<string | null>(null);
 
@@ -337,7 +396,7 @@ function TaskNodeComponent({ id, data, selected }: TaskNodeProps): ReactElement 
 
   useLayoutEffect(() => {
     fitBodyTextarea(isComposingRef.current);
-  }, [bodyDraft, fitBodyTextarea]);
+  }, [bodyDraft, editingField, fitBodyTextarea]);
 
   useEffect(() => {
     if (editingField === "title") return;
@@ -350,6 +409,31 @@ function TaskNodeComponent({ id, data, selected }: TaskNodeProps): ReactElement 
     bodyDraftRef.current = data.body;
     setBodyDraft(data.body);
   }, [data.body, editingField]);
+
+  useEffect(() => () => {
+    if (promptClickTimerRef.current !== null) window.clearTimeout(promptClickTimerRef.current);
+    if (copyFeedbackTimerRef.current !== null) window.clearTimeout(copyFeedbackTimerRef.current);
+  }, []);
+
+  const copyBodyText = useCallback(async () => {
+    if (!bodyDraft.trim()) return;
+    try {
+      await navigator.clipboard.writeText(bodyDraft);
+      setCopyFeedback(true);
+      if (copyFeedbackTimerRef.current !== null) window.clearTimeout(copyFeedbackTimerRef.current);
+      copyFeedbackTimerRef.current = window.setTimeout(() => setCopyFeedback(false), 1200);
+    } catch {
+      setCopyFeedback(false);
+    }
+  }, [bodyDraft]);
+
+  useEffect(() => {
+    setExpandedPrompt(null);
+  }, [id]);
+
+  useLayoutEffect(() => {
+    updateNodeInternals(id);
+  }, [expandedPrompt, id, updateNodeInternals]);
 
   const isNodeEditableElement = useCallback(
     (target: EventTarget | null) => target === titleRef.current || target === bodyRef.current,
@@ -412,18 +496,6 @@ function TaskNodeComponent({ id, data, selected }: TaskNodeProps): ReactElement 
       bodyRef.current?.setSelectionRange(valueLength, valueLength);
     }
   }, [editingField]);
-
-  useEffect(() => {
-    if (!effortMenuOpen) return;
-
-    function handlePointerDown(event: PointerEvent): void {
-      if (event.target instanceof Node && rootRef.current?.contains(event.target)) return;
-      setEffortMenuOpen(false);
-    }
-
-    document.addEventListener("pointerdown", handlePointerDown);
-    return () => document.removeEventListener("pointerdown", handlePointerDown);
-  }, [effortMenuOpen]);
 
   const handleEditablePointerDown = useCallback(() => {
     pointerStartedSelectedRef.current = selected;
@@ -555,9 +627,7 @@ function TaskNodeComponent({ id, data, selected }: TaskNodeProps): ReactElement 
       function handleMouseMove(moveEvent: MouseEvent): void {
         const deltaX = moveEvent.clientX - startX;
         const deltaY = moveEvent.clientY - startY;
-        if (deltaX * deltaX + deltaY * deltaY > 16) {
-          dragged = true;
-        }
+        if (deltaX * deltaX + deltaY * deltaY > 16) dragged = true;
       }
 
       function handleMouseUp(upEvent: MouseEvent): void {
@@ -582,103 +652,155 @@ function TaskNodeComponent({ id, data, selected }: TaskNodeProps): ReactElement 
         event.preventDefault();
         return;
       }
-
       taskNodeActions?.createConnectedNode(id, side);
     },
     [id]
   );
 
   return (
-    <div ref={rootRef} className={`task-node ${data.nodeKind ? `task-node-${data.nodeKind}` : ""} ${selected ? "is-selected" : ""}`}>
-      <Handle type="target" position={Position.Left} className="node-handle" isConnectableStart={!hasParent || canAcceptMediaReferences} isConnectableEnd={!hasParent || canAcceptMediaReferences}>
-        {hasParent ? (
-          <span className="node-edge-cap" aria-hidden="true" />
-        ) : (
-          <button
-            className="node-connect-button"
-            type="button"
-            aria-label={t("task.connectLeft")}
-            onMouseDown={handleConnectButtonMouseDown("left")}
-            onClick={handleConnectButtonClick("left")}
-          >
-            <Icon name="plus-lg" size={16} />
-          </button>
-        )}
+    <div ref={rootRef} className={`task-node ${data.nodeKind ? `task-node-${data.nodeKind}` : ""} ${selected ? "is-selected" : ""} ${nodeIsRunning ? "is-running" : ""} ${expandedPrompt !== null ? "is-prompt-expanded" : ""}`}>
+      <Handle type="target" position={Position.Left} className="node-handle" isConnectableStart={canAcceptMediaReferences} isConnectableEnd={canAcceptMediaReferences}>
+        {hasParent || nodeIsRunning ? <span className="node-edge-cap" aria-hidden="true" /> : null}
+        {canAcceptMediaReferences ? <button className="node-connect-button" type="button" aria-label={t("task.connectLeft")} onMouseDown={handleConnectButtonMouseDown("left")} onClick={handleConnectButtonClick("left")}><Icon name="plus-lg" size={16} /></button> : null}
       </Handle>
       <div className="task-node-header">
-        <input
-          ref={titleRef}
-          className={`task-title ${editingField === "title" ? "nodrag is-editing" : "is-readonly"}`}
-          value={titleDraft}
-          placeholder={t("task.titlePlaceholder")}
-          readOnly={editingField !== "title"}
-          tabIndex={editingField === "title" ? 0 : -1}
-          onPointerDown={handleEditablePointerDown}
-          onClick={() => {
-            if (editingField !== "title") startEditing("title");
-          }}
-          onFocus={(event) => handleEditableFocus(event, "title")}
-          onBlur={(event) => handleEditableBlur(event, "title")}
-          onKeyDown={handleEditableKeyDown}
-          onCompositionStart={handleCompositionStart}
-          onCompositionEnd={handleCompositionEnd}
-          onChange={handleTitleChange}
-        />
-        <TooltipAnchor className="nodrag" label={isRunning ? t("status.runningAssistant") : previewOnly ? t("status.previewOnly") : isSeedanceGeneration ? t("workflow.seedanceIntegrationPending") : isGenericPrompt ? t("workflow.genericPromptRun") : canRunNode ? t("task.run") : t("task.runEmpty")} shortcut={shortcuts.runCurrentTask}>
-          <IconButton
-            className="nodrag task-run-button"
-            filled={false}
-            icon="play-1"
-            loading={isRunning}
-            size="lg"
-            aria-label={isRunning ? t("status.runningAssistant") : previewOnly ? t("status.previewOnly") : isSeedanceGeneration ? t("workflow.seedanceIntegrationPending") : isGenericPrompt ? t("workflow.genericPromptRun") : canRunNode ? t("task.run") : t("task.runEmpty")}
-            disabled={previewOnly || isRunning || isSeedanceGeneration || (isGenericPrompt ? data.genericPromptStatus === "generating" : !canRunNode)}
-            onClick={() => isGenericPrompt ? void taskNodeActions?.runPromptNode?.(id) : void taskNodeActions?.runNode(id, runMode)}
+        {editingField === "title" ? (
+          <input
+            ref={titleRef}
+            className="task-title nodrag is-editing"
+            value={titleDraft}
+            placeholder={t("task.titlePlaceholder")}
+            onPointerDown={handleEditablePointerDown}
+            onFocus={(event) => handleEditableFocus(event, "title")}
+            onBlur={(event) => handleEditableBlur(event, "title")}
+            onKeyDown={handleEditableKeyDown}
+            onCompositionStart={handleCompositionStart}
+            onCompositionEnd={handleCompositionEnd}
+            onChange={handleTitleChange}
           />
-        </TooltipAnchor>
-        <TooltipAnchor className="nodrag" label={t("task.more")}>
-          <RadixDropdownMenu.Root>
-            <RadixDropdownMenu.Trigger asChild>
-              <IconButton className="nodrag" filled={false} icon="dots-horizontal" size="lg" aria-label={t("task.more")} />
-            </RadixDropdownMenu.Trigger>
-            <RadixDropdownMenu.Portal>
-              <RadixDropdownMenu.Content className="dropdown-content node-action-menu" sideOffset={8} align="end">
-                {!isSeedanceGeneration ? <RadixDropdownMenu.Item disabled={previewOnly} asChild>
-                  <ActionMenuItem disabled={previewOnly} icon="play" label={previewOnly ? t("status.previewOnly") : isGenericPrompt ? t("workflow.genericPromptRun") : t("task.runNodeOnly")} onClick={() => isGenericPrompt ? void taskNodeActions?.runPromptNode?.(id) : void taskNodeActions?.runNode(id, "node")} />
-                </RadixDropdownMenu.Item> : null}
-                <RadixDropdownMenu.Item asChild>
-                  <ActionMenuItem icon="copy" label={t("task.copy")} onClick={() => taskNodeActions?.duplicateNode(id)} />
-                </RadixDropdownMenu.Item>
-                <RadixDropdownMenu.Item asChild>
-                  <ActionMenuItem icon="trash" label={t("task.delete")} onClick={() => taskNodeActions?.deleteNode(id)} />
-                </RadixDropdownMenu.Item>
-              </RadixDropdownMenu.Content>
-            </RadixDropdownMenu.Portal>
-          </RadixDropdownMenu.Root>
-        </TooltipAnchor>
+        ) : (
+          <button
+            className="task-title-readonly"
+            type="button"
+            title={titleDraft || t("task.titlePlaceholder")}
+            onPointerDown={handleEditablePointerDown}
+            onDoubleClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              startEditing("title");
+            }}
+          >
+            {titleDraft || t("task.titlePlaceholder")}
+          </button>
+        )}
+        {editingField !== "title" ? <span className="task-node-header-spacer" aria-hidden="true" /> : null}
+        <div className="task-node-header-actions">
+          {isPlainTextTask ? <TooltipAnchor className="nodrag" label={copyFeedback ? t("task.copiedText") : t("task.copyText")}>
+            <IconButton className="nodrag task-copy-text-button" filled={false} icon={copyFeedback ? "check-md" : "copy"} size="lg" aria-label={copyFeedback ? t("task.copiedText") : t("task.copyText")} disabled={!bodyDraft.trim()} onClick={() => void copyBodyText()} />
+          </TooltipAnchor> : null}
+          {!isPlainTextTask ? <TooltipAnchor className="nodrag" label={isRunning ? t("status.runningAssistant") : previewOnly ? t("status.previewOnly") : isSeedanceGeneration ? t("workflow.seedanceIntegrationPending") : isGenericPrompt ? t("workflow.genericPromptRun") : canRunNode ? t("task.run") : t("task.runEmpty")} shortcut={shortcuts.runCurrentTask}>
+            <IconButton
+              className="nodrag task-run-button"
+              filled={false}
+              icon="play-1"
+              loading={nodeIsRunning}
+              size="lg"
+              aria-label={isRunning ? t("status.runningAssistant") : previewOnly ? t("status.previewOnly") : isSeedanceGeneration ? t("workflow.seedanceIntegrationPending") : isGenericPrompt ? t("workflow.genericPromptRun") : canRunNode ? t("task.run") : t("task.runEmpty")}
+              disabled={previewOnly || nodeIsRunning || isSeedanceGeneration || (isGenericPrompt ? data.genericPromptStatus === "generating" : !canRunNode)}
+              onClick={() => isGenericPrompt ? void taskNodeActions?.runPromptNode?.(id) : void taskNodeActions?.runNode(id, runMode)}
+            />
+          </TooltipAnchor> : null}
+          <TooltipAnchor className="nodrag" label={t("task.more")}>
+            <RadixDropdownMenu.Root>
+              <RadixDropdownMenu.Trigger asChild>
+                <IconButton className="nodrag" filled={false} icon="dots-horizontal" size="lg" aria-label={t("task.more")} />
+              </RadixDropdownMenu.Trigger>
+              <RadixDropdownMenu.Portal>
+                <RadixDropdownMenu.Content className="dropdown-content node-action-menu" sideOffset={8} align="end">
+                  {!isPlainTextTask && !isSeedanceGeneration ? <RadixDropdownMenu.Item disabled={previewOnly} asChild>
+                    <ActionMenuItem disabled={previewOnly} icon="play" label={previewOnly ? t("status.previewOnly") : isGenericPrompt ? t("workflow.genericPromptRun") : t("task.runNodeOnly")} onClick={() => isGenericPrompt ? void taskNodeActions?.runPromptNode?.(id) : void taskNodeActions?.runNode(id, "node")} />
+                  </RadixDropdownMenu.Item> : null}
+                  <RadixDropdownMenu.Item asChild>
+                    <ActionMenuItem icon="copy" label={t("task.copy")} onClick={() => taskNodeActions?.duplicateNode(id)} />
+                  </RadixDropdownMenu.Item>
+                  <RadixDropdownMenu.Item asChild>
+                    <ActionMenuItem icon="trash" label={t("task.delete")} onClick={() => taskNodeActions?.deleteNode(id)} />
+                  </RadixDropdownMenu.Item>
+                </RadixDropdownMenu.Content>
+              </RadixDropdownMenu.Portal>
+            </RadixDropdownMenu.Root>
+          </TooltipAnchor>
+        </div>
       </div>
 
       <div className="task-node-card">
-        <textarea
-          ref={bodyRef}
-          className={`task-body ${hasBody ? "has-content" : ""} ${editingField === "body" ? "nodrag nowheel is-editing" : "is-readonly"}`}
-          value={bodyDraft}
-          placeholder={t("task.bodyPlaceholder")}
-          readOnly={editingField !== "body"}
-          tabIndex={editingField === "body" ? 0 : -1}
-          onPointerDown={handleEditablePointerDown}
-          onClick={() => {
-            if (editingField !== "body") startEditing("body");
-          }}
-          onFocus={(event) => handleEditableFocus(event, "body")}
-          onBlur={(event) => handleEditableBlur(event, "body")}
-          onKeyDown={handleEditableKeyDown}
-          onCompositionStart={handleCompositionStart}
-          onCompositionEnd={handleCompositionEnd}
-          onChange={handleBodyChange}
-        />
+        <section className={`task-prompt-panel ${editingField === "body" ? "is-editing" : ""}`}>
+          <header className="task-prompt-panel-header">
+            <div className="task-prompt-panel-heading">
+              <strong>{t("task.promptLabel")}</strong>
+              <small>{t("task.promptHint")}</small>
+            </div>
+            <div className="task-prompt-panel-actions">
+              <span className="task-prompt-character-count">{Array.from(bodyDraft).length}</span>
+              {editingField !== "body" && expandedPrompt?.source !== "body" ? (
+                <button className="task-prompt-edit-button nodrag" type="button" onPointerDown={(event) => event.stopPropagation()} onClick={() => startEditing("body")}>
+                  <Icon name="edit" size={14} />
+                  {t("task.editPrompt")}
+                </button>
+              ) : null}
+            </div>
+          </header>
+        {editingField === "body" ? (
+          <textarea
+            ref={bodyRef}
+            className={`task-body ${hasBody ? "has-content" : ""} nodrag nowheel is-editing`}
+            value={bodyDraft}
+            placeholder={t("task.bodyPlaceholder")}
+            tabIndex={0}
+            onPointerDown={handleEditablePointerDown}
+            onClick={() => startEditing("body")}
+            onFocus={(event) => handleEditableFocus(event, "body")}
+            onBlur={(event) => handleEditableBlur(event, "body")}
+            onKeyDown={handleEditableKeyDown}
+            onCompositionStart={handleCompositionStart}
+            onCompositionEnd={handleCompositionEnd}
+            onChange={handleBodyChange}
+          />
+        ) : expandedPrompt?.source === "body" ? (
+          <ExpandedPromptInline text={expandedPrompt.text || t("task.bodyPlaceholder")} label={t("task.fullPrompt")} closeLabel={t("task.closeFullPrompt")} onClose={() => setExpandedPrompt(null)} />
+        ) : (
+          <button
+            className={`task-body task-body-preview ${hasBody ? "has-content" : "is-empty"} is-readonly`}
+            type="button"
+            tabIndex={selected ? 0 : -1}
+            title={bodyDraft}
+            onPointerDown={handleEditablePointerDown}
+            onClick={(event) => {
+              if (promptClickTimerRef.current !== null) window.clearTimeout(promptClickTimerRef.current);
+              if (event.detail >= 2) return;
+              promptClickTimerRef.current = window.setTimeout(() => {
+                promptClickTimerRef.current = null;
+                startEditing("body");
+              }, 500);
+            }}
+            onDoubleClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              if (promptClickTimerRef.current !== null) window.clearTimeout(promptClickTimerRef.current);
+              promptClickTimerRef.current = null;
+              setExpandedPrompt({ text: bodyDraft, source: "body" });
+            }}
+          >
+            {bodyDraft || t("task.bodyPlaceholder")}
+          </button>
+        )}
+        </section>
 
-        {isGenericPrompt ? <GenericPromptOutput id={id} value={data.genericPromptText || ""} status={data.genericPromptStatus} error={data.genericPromptError} /> : null}
+        {isGenericPrompt ? expandedPrompt?.source === "generic-output" ? (
+          <ExpandedPromptInline text={expandedPrompt.text || t("workflow.genericPromptOutputPlaceholder")} label={t("task.fullPrompt")} closeLabel={t("task.closeFullPrompt")} onClose={() => setExpandedPrompt(null)} />
+        ) : (
+          <GenericPromptOutput id={id} value={data.genericPromptText || ""} status={data.genericPromptStatus} error={data.genericPromptError} onExpandPrompt={(text) => setExpandedPrompt({ text, source: "generic-output" })} />
+        ) : null}
 
         {isSeedanceGeneration ? (
           <section className="seedance-prompt-preview nodrag">
@@ -688,7 +810,7 @@ function TaskNodeComponent({ id, data, selected }: TaskNodeProps): ReactElement 
           </section>
         ) : null}
 
-        {data.attachments.length ? (
+        {!isPlainTextTask && data.attachments.length ? (
           <div className="attachment-grid">
             {data.attachments.map((attachment) => (
               <UploadChip
@@ -698,8 +820,8 @@ function TaskNodeComponent({ id, data, selected }: TaskNodeProps): ReactElement 
                 imageAlt={attachment.originalName}
                 imageSrc={attachment.kind === "image" ? attachment.fileUrl : undefined}
                 kind={attachment.kind === "image" ? "image" : "file"}
-                title={`${attachment.storedPath} · ${formatBytes(attachment.size)}`}
-                onDoubleClick={() => window.scatter.showInFolder(attachment.storedPath)}
+                title={attachment.remoteUrl ? `${t("workflow.remoteGeneratedResult")} · ${attachment.remoteUrl}` : `${attachment.storedPath} · ${formatBytes(attachment.size)}`}
+                onDoubleClick={() => attachment.remoteUrl ? void window.scatter.openRemoteMediaUrl(attachment.remoteUrl) : void window.scatter.showInFolder(attachment.storedPath)}
                 onRemove={() => {
                   taskNodeActions?.removeAttachment(id, attachment.id);
                 }}
@@ -708,7 +830,7 @@ function TaskNodeComponent({ id, data, selected }: TaskNodeProps): ReactElement 
           </div>
         ) : null}
 
-        {hasReferences ? (
+        {!isPlainTextTask && hasReferences ? (
           <div className="reference-section nodrag">
             <button
               type="button"
@@ -751,60 +873,18 @@ function TaskNodeComponent({ id, data, selected }: TaskNodeProps): ReactElement 
           </div>
         ) : null}
 
-        <div className="task-node-footer">
+        {!isPlainTextTask ? <div className="task-node-footer">
           <div className="task-node-footer-actions">
             <TooltipAnchor className="nodrag" label={t("task.addAttachment")}>
               <IconButton className="nodrag" filled={false} icon="plus-lg" size="lg" aria-label={t("task.addAttachment")} onClick={() => taskNodeActions?.chooseFilesForNode(id)} />
             </TooltipAnchor>
             <TaskSkillPicker nodeId={id} selectedSkills={data.skills || []} />
           </div>
-          <div className="task-node-settings">
-            <div className="task-node-effort-picker">
-              <DropdownTrigger
-                className="nodrag"
-                label={effortLabel}
-                size="lg"
-                aria-haspopup="menu"
-                aria-expanded={effortMenuOpen}
-                onClick={() => setEffortMenuOpen((open) => !open)}
-              />
-              {effortMenuOpen ? (
-                <DropdownMenu className="task-node-effort-menu" role="menu">
-                  {effortOptions.map((option) => (
-                    <DropdownMenuItem
-                      key={option}
-                      label={t(effortLabelKey(option))}
-                      selected={option === effort}
-                      role="menuitemradio"
-                      aria-checked={option === effort}
-                      onClick={() => {
-                        taskNodeActions?.updateNodeData(id, { effort: option });
-                        setEffortMenuOpen(false);
-                      }}
-                    />
-                  ))}
-                </DropdownMenu>
-              ) : null}
-            </div>
-            <Switch
-              checked={data.planMode}
-              label={t("task.planMode")}
-              onCheckedChange={(checked) => taskNodeActions?.updateNodeData(id, { planMode: checked })}
-            />
-          </div>
-        </div>
+        </div> : null}
       </div>
       <Handle type="source" position={Position.Right} className="node-handle">
-        {hasChild ? <span className="node-edge-cap" aria-hidden="true" /> : null}
-        <button
-          className="node-connect-button"
-          type="button"
-          aria-label={t("task.connectRight")}
-          onMouseDown={handleConnectButtonMouseDown("right")}
-          onClick={handleConnectButtonClick("right")}
-        >
-          <Icon name="plus-lg" size={16} />
-        </button>
+        {hasChild || nodeIsRunning ? <span className="node-edge-cap" aria-hidden="true" /> : null}
+        <button className="node-connect-button" type="button" aria-label={t("task.connectRight")} onMouseDown={handleConnectButtonMouseDown("right")} onClick={handleConnectButtonClick("right")}><Icon name="plus-lg" size={16} /></button>
       </Handle>
     </div>
   );

@@ -1,5 +1,5 @@
 import type { Attachment, LanguagePreference, RunMode, ScatterEdge, ScatterNode } from "../../../shared/types";
-import { depthOutputVideoIds, isMediaNode, targetAnalysisVideoIds } from "../domain/referenceAssignments";
+import { depthOutputVideoIds, isMediaNode, isTargetMediaNode, targetAnalysisVideoIds } from "../domain/referenceAssignments";
 import { replicationScopeSectionSpecs } from "../domain/replicationSections";
 
 export interface MarkdownResult {
@@ -16,6 +16,7 @@ interface TaskReferenceItem {
   alias: string;
   purpose: string;
   isAnalysisSource: boolean;
+  isTargetMedia: boolean;
   /** Use the task-local label for images and manually chosen video analysis sources. */
   manualAnalysisOnly: boolean;
   attachment: Attachment | null;
@@ -105,6 +106,7 @@ interface MarkdownText {
   runModeFlow: string;
   runModeNode: string;
   source: string;
+  targetMediaAnalysisSource: string;
   targetVideoAnalysisSource: string;
   manualAnalysisSource: string;
   taskTitle: string;
@@ -161,6 +163,7 @@ const markdownTexts: Record<LanguagePreference, MarkdownText> = {
     runModeFlow: "当前节点及下游流程",
     runModeNode: "仅当前节点",
     source: "来源",
+    targetMediaAnalysisSource: "目标素材（仅分析/对比，不作为生成参考）",
     targetVideoAnalysisSource: "目标视频分析源（不作为 @视频 编号）",
     manualAnalysisSource: "任务指定分析源（不编号，不作为生成参考）",
     taskTitle: "Scatter 任务",
@@ -222,6 +225,7 @@ const markdownTexts: Record<LanguagePreference, MarkdownText> = {
     runModeFlow: "Current node and downstream flow",
     runModeNode: "Current node only",
     source: "Source",
+    targetMediaAnalysisSource: "Target media (analysis/comparison only, not a generation reference)",
     targetVideoAnalysisSource: "Target video analysis source (not numbered as @video)",
     manualAnalysisSource: "Task-specified analysis source (no alias, not a generation reference)",
     taskTitle: "Scatter Task",
@@ -323,7 +327,7 @@ function workflowDetails(node: ScatterNode, text: MarkdownText): string {
     lines.push(`${text.referenceFields}:\n${Object.entries(data.referenceFields).map(([key, value]) => `- ${key}: ${value || ""}`).join("\n")}`);
   }
   if (data.depthProcessingMode || data.depthModel || data.depthResolution) {
-    lines.push(`${text.depthSettings}: mode=${data.depthProcessingMode || "quality"}; model=${data.depthModel || "small"}; resolution=${data.depthResolution || "original"}; temporalSmoothing=${data.temporalSmoothing ?? 60}%; invert=${Boolean(data.invertDepth)}; preserveAudio=${Boolean(data.preserveAudio)}; status=${data.depthStatus || "idle"}`);
+    lines.push(`${text.depthSettings}: mode=${data.depthProcessingMode || "quality"}; model=${data.depthModel || "small"}; resolution=${data.depthResolution || "original"}; temporalSmoothing=${data.temporalSmoothing ?? 60}%; invert=${Boolean(data.invertDepth)}; status=${data.depthStatus || "idle"}`);
   }
   return lines.length ? `${lines.join("\n")}\n` : "";
 }
@@ -343,9 +347,6 @@ function taskReferenceList(
 ): TaskReferenceItem[] {
   const assignments = taskNode.data.referenceAssignments ?? {};
   const protectedTargetVideoIds = targetAnalysisVideoIds(nodes, edges);
-  const protectedTargetVideo = (node: ScatterNode): boolean => node.data.nodeKind === "video-reference"
-    && protectedTargetVideoIds.has(node.id)
-    && !depthOutputIds.has(node.id);
   const depthOnlyVideoGeneration = taskNode.data.nodeKind === "pixverse-generation"
     && taskNode.data.replicationMode === "video";
   const connected = edges
@@ -356,20 +357,25 @@ function taskReferenceList(
   const items: TaskReferenceItem[] = connected.map((node, index) => {
     const record = assignments[node.id];
     const manual = record?.analysisOnlyManual;
-    const protectedTarget = protectedTargetVideo(node);
+    const targetMedia = isTargetMediaNode(node, nodes, edges);
+    const protectedTarget = node.data.nodeKind === "video-reference"
+      && protectedTargetVideoIds.has(node.id)
+      && !depthOutputIds.has(node.id);
+    const forceReference = node.data.mediaRole === "reference";
     const depthOnlyVideo = depthOnlyVideoGeneration
       && node.data.nodeKind === "video-reference"
       && !depthOutputIds.has(node.id);
-    const isAnalysis = protectedTarget || depthOnlyVideo || (manual !== undefined
+    const isAnalysis = targetMedia || protectedTarget || depthOnlyVideo || (manual !== undefined
       ? Boolean(record?.analysisOnly)
-      : Boolean(record?.analysisOnly)
-        || (node.data.nodeKind === "video-reference" && analysisSourceIds.has(node.id)));
+      : !forceReference && (Boolean(record?.analysisOnly)
+        || (node.data.nodeKind === "video-reference" && analysisSourceIds.has(node.id))));
     return {
       node,
       alias: isAnalysis ? "" : (record?.alias ?? ""),
       purpose: record?.purpose ?? "",
       isAnalysisSource: isAnalysis,
-      manualAnalysisOnly: isAnalysis && !protectedTarget && !depthOnlyVideo && (manual !== undefined || node.data.nodeKind === "image-reference"),
+      isTargetMedia: targetMedia,
+      manualAnalysisOnly: isAnalysis && !targetMedia && !protectedTarget && !depthOnlyVideo && (manual !== undefined || node.data.nodeKind === "image-reference"),
       attachment: node.data.attachments[0] ?? null,
       order: record?.order ?? index
     };
@@ -402,7 +408,7 @@ function referenceSectionText(items: TaskReferenceItem[], text: MarkdownText): s
   if (!items.length) return "";
   const lines = items.map((item) => {
     const label = item.isAnalysisSource
-      ? (item.manualAnalysisOnly ? text.manualAnalysisSource : text.targetVideoAnalysisSource)
+      ? (item.isTargetMedia ? text.targetMediaAnalysisSource : item.manualAnalysisOnly ? text.manualAnalysisSource : text.targetVideoAnalysisSource)
       : item.alias;
     const attachment = item.attachment;
     const purpose = item.purpose.trim() || text.referenceNoPurpose;
@@ -680,7 +686,7 @@ export function buildMarkdown(
           const targetItems = target ? taskReferencesByNodeId.get(target.id) : undefined;
           const item = targetItems?.find((entry) => entry.node.id === edge.source);
           const analysisLabel = item?.isAnalysisSource
-            ? (item.manualAnalysisOnly ? text.manualAnalysisSource : text.targetVideoAnalysisSource)
+            ? (item.isTargetMedia ? text.targetMediaAnalysisSource : item.manualAnalysisOnly ? text.manualAnalysisSource : text.targetVideoAnalysisSource)
             : null;
           const connectionLabel = alias
             ? ` [参考素材 ${alias}]`

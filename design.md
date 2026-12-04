@@ -76,7 +76,7 @@ Scatter 把目标视频复刻流程建模为标准节点流，而不是额外的
 - 图片节点：只接受图片，并支持画面预览和替换。图片/视频素材可以直接连线到普通任务节点，不需要“参考绑定”中转；别名（`@图N` / `@视频N`）由每个任务节点独立持有，运行上下文按任务分别列出，同一素材在不同任务可以使用不同别名。
 - 参考绑定：将五官与身份、发型与穿搭、场景、光影、道具、目标视频、深度视频拆成独立字段。每个字段有自己的输入句柄和输出句柄，可以连接到任意参考素材；没有单独连接的字段显示“跟随目标视频”。
 - 角色绑定：一个节点对应一个角色，外观与身份合并为一个字段，穿搭独立；支持复制出角色 B、C 以及更多角色节点。
-- 深度视频转换：连接输入视频后，节点内直接配置处理模式、模型、分辨率、时序平滑、黑白反转和是否保留原声。转换结果优先写入深度节点右侧已经连接的普通视频节点；没有可用输出节点时才自动创建并连接普通视频节点。输出帧率默认跟随输入视频；原声默认关闭。
+- 深度视频转换：连接输入视频后，节点内直接配置处理模式、模型、分辨率、时序平滑和黑白反转。转换结果优先写入深度节点右侧已经连接的普通视频节点；没有可用输出节点时才自动创建并连接普通视频节点。输出帧率默认跟随输入视频，输出不包含原声。
 - 逐帧分析目标视频：分析节点直接要求当前可见运行器读取 `.scatter/assets` 中的本地视频并输出结构化分析，不生成 12 个独立审核节点。用户可将分析结果和 Skill 要求接入“通用提示词”节点；运行后，完整提示词会自动回填到该节点的可编辑正文，供用户审阅和修改，再连接到“Seedance 生成”节点。Seedance 节点读取上游已确认的提示词和自身绑定的生成参考素材；分析用目标视频不会自动成为 `@视频1`，深度视频只有被明确连接为生成参考时才进入引用映射。当前 Seedance 生成 API 尚未接入，节点只展示提示词与参考素材，不伪报生成成功。PixVerse 生成仍须遵守用户明确确认门槛。
 
 PixVerse CLI 的图片默认模型保存在应用设置中，初始值为 Nano Banana 2.1（`gemini-nano-banana-2.1`）。设置弹窗里的模型草稿只在保存后提交；保存后，跟随默认值的图片节点立即更新并自动保存，手动指定模型的节点不变，视频模式继续使用 CLI 自身的默认模型。节点默认值同步不创建画布撤销记录，图片节点运行时读取已保存的全局默认值，以免与异步节点同步发生竞态。
@@ -85,7 +85,7 @@ PixVerse CLI 的图片默认模型保存在应用设置中，初始值为 Nano B
 
 上传媒体会复制到项目 `.scatter/assets`，节点既能在画布中播放/预览，也会在执行上下文中提供绝对路径和相对路径。逐帧分析请求只把该本地路径交给当前可见 AI 运行器读取，不伪造远程 URL，也不会在没有用户操作时上传到云端。
 
-深度转换属于本地能力：renderer 只通过 preload 暴露的类型化 IPC 调用 `scatter:get-depth-model-status` / `scatter:run-depth-conversion`，main process 负责校验路径、模型和保存结果，真正的 FFmpeg 解码/编码与 ONNX Runtime 推理在独立 Electron utility process 中运行，与主应用进程隔离；macOS CoreML 推理进程异常退出时自动回退到 CPU 子进程重试。子进程按帧批次回传进度，避免转换期间阻塞画布移动和缩放。模型优先从 `~/.canvasight/models/depth-anything-v2/<model>` 读取，也支持项目 `.scatter/models/depth-anything-v2/<model>`；所选 Small/Base/Large 权重缺失时，第一次转换按本机是否提供 WebGPU 选择 FP16/q8，并从固定 revision 下载到全局模型目录。模型输入保留原视频纵横比，最长边 518、对齐 14 倍数并使用 Lanczos；每帧深度值采用抽样 min/max 归一化，随后按输出分辨率缩放。处理行为对齐 Depthu 浏览器本地模式：质量优先最高以 60 FPS 分析，按选择的输出分辨率处理；速度优先最高以 12 FPS 分析，输入帧率高于 12 时复制帧补到 24 FPS，输出高度固定为 720 且不放大较低分辨率视频；黑白反转按归一化后的深度图执行；保留原声时使用 AAC 192 kbps，默认关闭。参考浏览器本地代码没有应用时序平滑滑块，因此 Scatter 为保持输出一致不进行跨帧混合。macOS FP16 模型优先 CoreML，q8 和其他平台使用 CPU；CoreML 推理子进程异常时自动回退 CPU。推理后端不同于浏览器 WebGPU/WASM，数值可能略有差异，不能保证逐像素相同。转换完成的 MP4 作为生成附件再次保存到 `.scatter/assets`，不触发 PixVerse。
+深度转换属于本地能力：renderer 只通过 preload 暴露的类型化 IPC 调用 `scatter:get-depth-model-status` / `scatter:run-depth-conversion`，main process 负责校验路径、模型和保存结果，真正的 FFmpeg 解码/编码与 ONNX Runtime 推理在独立 Electron utility process 中运行，与主应用进程隔离；macOS CoreML 推理进程异常退出时自动回退到 CPU 子进程重试。子进程按帧批次回传进度，避免转换期间阻塞画布移动和缩放。模型优先从 `~/.canvasight/models/depth-anything-v2/<model>` 读取，也支持项目 `.scatter/models/depth-anything-v2/<model>`；所选 Small/Base/Large 权重缺失时，第一次转换按本机是否提供 WebGPU 选择 FP16/q8，并从固定 revision 下载到全局模型目录。模型输入保留原视频纵横比，最长边 518、对齐 14 倍数并使用 Lanczos；每帧深度值采用抽样 min/max 归一化，随后按输出分辨率缩放。处理行为对齐 Depthu 浏览器本地模式：质量优先最高以 60 FPS 分析，按选择的输出分辨率处理；速度优先最高以 12 FPS 分析，输入帧率高于 12 时复制帧补到 24 FPS，输出高度固定为 720 且不放大较低分辨率视频；黑白反转按归一化后的深度图执行；生成视频固定不保留输入原声及其他音轨。参考浏览器本地代码没有应用时序平滑滑块，因此 Scatter 为保持输出一致不进行跨帧混合。macOS FP16 模型优先 CoreML，q8 和其他平台使用 CPU；CoreML 推理子进程异常时自动回退 CPU。推理后端不同于浏览器 WebGPU/WASM，数值可能略有差异，不能保证逐像素相同。转换完成的 MP4 作为生成附件再次保存到 `.scatter/assets`，不触发 PixVerse。
 
 ## 技术架构
 
@@ -307,7 +307,9 @@ npm run dist:win:publish
 
 ## Viggle Remake / 结果库 / 模特图库（v5.1.26 之后新增）
 
+- 独立 Viggle Image 生图节点（`viggle-image-generation`）：主进程调用 Viggle Image `POST /v1/images`，请求提示词、`n=1`、画幅比例、1K/2K 分辨率和 1–8 张参考图；接口没有单独的模型选择字段，使用 Viggle Image 服务能力。每次运行创建独立 run ID 和输出节点预留，先写项目 `.scatter/viggle-runs/` 原子日志，再提交请求；记录提示词、参数、参考图快照、job ID、POST/轮询响应与结果附件。节点结果抽屉和追踪面板可查看每次运行；恢复时轮询同一 job，不重复提交生成请求。
 - Viggle Remake 节点（`viggle-remake`）：主进程 `src/main/viggleRemake.ts` 调 `POST https://apis.viggle.ai/v1/videos`（multipart，驱动视频 + 1–10 张角色图），`enhance_mode` 为 normal（5–16s，1 积分/秒）/ planner（默认，5–16s，5 积分/秒）/ agent（5–60s，10 积分/秒），不发 quality/duration/resolution/seed；轮询 `GET /v1/videos/{anim_id}` 每 5 秒直至 ready/failed/cancelled，结果下载后存为项目生成附件（`source: "generated"`）。密钥用 `viggle-api.key` 经 safeStorage 加密存本机，只在主进程读取，renderer 只见是否已配置；余额走 `GET /v1/credits`。预设只存设置（enhanceMode/prompt/watermark），不存素材路径，存于 userData `viggle-presets.json`。
+- Viggle Remake、视频换人 Demo（`viggle-swap-demo`）与直接输入首帧的 Demo2（`viggle-swap-demo2`）在主进程调用前，将输入快照、画布/节点/预留输出节点和 run ID 原子写入项目 `.scatter/viggle-runs/`。POST/GET 请求响应逐次入账；结果下载到本地 assets 后再写入对应媒体节点。恢复时通过 `GET /v1/videos/{job_id}` 或 `GET /v1/images/{job_id}` 继续查同一任务，不重新 POST；Demo 的本地首帧提取在崩溃后可由原驱动视频重建。旧画布若只有 running/review 状态和 job ID，打开时会采用该 job ID 创建恢复日志、重建可确认的输入快照，再查询原任务；缺少的历史请求体会明确标记为旧任务恢复，不伪造原 POST。结果会使用已连接的空媒体节点，否则新增独立输出节点，绝不覆盖已有媒体。加载画布与保存文档时合并运行日志，避免切换画布或渲染进程重启后丢失已完成的输出。已生成媒体节点携带不可变提示词、参数、参考图/视频和 Viggle API 追溯，可在节点参数中展开请求与响应记录。
 - 右侧节点详情抽屉：`RightDrawer` 的 drawer 类型增加 `"node"`，选中节点即打开，含 输入/结果/详情/追踪 四个 Tab；Viggle/PixVerse 节点在 输入 Tab 内嵌快捷选素材（三栏：已生成/已上传/模特图库），点一下即把对应素材节点连入当前节点（模特图无节点时新建一个 image-reference 节点复用同一 Attachment，不复制文件）。
 - 历史版本：`saveDocument` 时节点/连线变化才在 `.scatter/history/` 写一份快照（最多 20 份，最新保留），回退前先快照当前版本，因此回退本身可再回退；IPC 为 `listHistory` / `restoreHistory`。
 - 结果库（左侧栏独立视图）：列出本项目所有 `source === "generated"` 的附件（PixVerse + Viggle），按图片/视频分栏，点开大图/大播放器并展示参考素材；“复用配置”把该次生成节点配置复制到新节点或当前选中的同类节点，不复制素材路径。

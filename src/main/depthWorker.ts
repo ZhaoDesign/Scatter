@@ -14,7 +14,6 @@ interface DepthWorkerInput {
   outputWidth: number;
   outputHeight: number;
   invert: boolean;
-  preserveAudio: boolean;
   totalFrames: number;
 }
 
@@ -160,13 +159,11 @@ async function run(input: DepthWorkerInput, provider: "coreml" | "cpu"): Promise
     "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "gray", "-s", `${input.outputWidth}x${input.outputHeight}`,
     "-r", String(input.outputFps), "-i", "pipe:0"
   ];
-  if (input.preserveAudio) encoderArgs.push("-i", input.inputPath, "-map", "0:v:0", "-map", "1:a:0?");
   encoderArgs.push(
     "-c:v", "libx264", "-preset", "veryfast",
     "-pix_fmt", "yuv420p", "-r", String(input.outputFps)
   );
-  if (input.preserveAudio) encoderArgs.push("-c:a", "aac", "-b:a", "192k");
-  else encoderArgs.push("-an", "-sn", "-dn");
+  encoderArgs.push("-an", "-sn", "-dn");
   encoderArgs.push("-shortest", "-movflags", "+faststart");
   encoderArgs.push(input.tempOutput);
   const encoder = spawn("ffmpeg", encoderArgs, { stdio: ["pipe", "ignore", "pipe"] });

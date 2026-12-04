@@ -20,13 +20,15 @@ export function Segmented({ children, className, style, ...props }: HTMLAttribut
 
 interface SegmentedItemProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   icon?: string;
+  label?: string;
   selected?: boolean;
 }
 
-export function SegmentedItem({ className, icon = "marker-code", selected = false, type = "button", ...props }: SegmentedItemProps): ReactElement {
+export function SegmentedItem({ className, icon = "marker-code", label, selected = false, type = "button", ...props }: SegmentedItemProps): ReactElement {
   return (
     <button aria-selected={selected} className={cn("kit-segmented-item", selected && "is-selected", className)} role="tab" type={type} {...props}>
       <Icon name={icon} size={16} />
+      {label ? <span className="kit-segmented-label">{label}</span> : null}
     </button>
   );
 }

@@ -9,6 +9,7 @@ import {
   type GeminiApiKeyResult,
   type GeminiApiKeyStatus,
   type LanguagePreference,
+  type ModelCallProvider,
   type ThemePreference
 } from "../shared/types";
 
@@ -35,6 +36,12 @@ function normalizeAssistantProvider(value: unknown): AssistantProvider {
   return isAssistantProvider(value) ? value : defaultAppSettings.assistantProvider;
 }
 
+function normalizeModelCallProvider(value: unknown): ModelCallProvider {
+  return value === "codex" || value === "gemini" || value === "openai-compatible" || value === "anthropic"
+    ? value
+    : defaultAppSettings.modelCallDefaultProvider;
+}
+
 function normalizeSettings(input: unknown, onboardingCompletedDefault: boolean): AppSettings {
   if (!input || typeof input !== "object") return defaultAppSettings;
   const candidate = input as Partial<AppSettings>;
@@ -51,10 +58,22 @@ function normalizeSettings(input: unknown, onboardingCompletedDefault: boolean):
       typeof candidate.assistantProviderOnboardingCompleted === "boolean"
         ? candidate.assistantProviderOnboardingCompleted
         : onboardingCompletedDefault,
+    modelCallDefaultProvider: normalizeModelCallProvider(candidate.modelCallDefaultProvider),
+    modelCallDefaultModel:
+      typeof candidate.modelCallDefaultModel === "string" && candidate.modelCallDefaultModel.trim()
+        ? candidate.modelCallDefaultModel.trim().slice(0, 200)
+        : defaultAppSettings.modelCallDefaultModel,
+    modelCallDefaultBaseUrl:
+      typeof candidate.modelCallDefaultBaseUrl === "string"
+        ? candidate.modelCallDefaultBaseUrl.trim().slice(0, 2_000)
+        : defaultAppSettings.modelCallDefaultBaseUrl,
     pixverseImageDefaultModel:
       typeof candidate.pixverseImageDefaultModel === "string" && candidate.pixverseImageDefaultModel.trim()
         ? candidate.pixverseImageDefaultModel.trim()
-        : defaultAppSettings.pixverseImageDefaultModel
+        : defaultAppSettings.pixverseImageDefaultModel,
+    pixverseHiddenModels: Array.isArray(candidate.pixverseHiddenModels)
+      ? [...new Set(candidate.pixverseHiddenModels.filter((item): item is string => typeof item === "string").map((item) => item.trim()).filter(Boolean))]
+      : defaultAppSettings.pixverseHiddenModels
   };
 }
 
@@ -263,4 +282,114 @@ export async function readViggleApiKey(): Promise<string | null> {
   if (!geminiEncryptionAvailable()) throw new ViggleKeyUnavailableError();
   try { const encrypted = await readFile(filePath); return safeStorage.decryptString(encrypted); }
   catch { throw new ViggleKeyUnavailableError(); }
+}
+
+/** OpenAI-compatible provider key, kept separately from Gemini and Viggle keys. */
+const compatibleModelKeyFileName = "model-api.key";
+const compatibleModelKeyTempFileName = "model-api.key.tmp";
+function compatibleModelKeyPath(): string { return path.join(app.getPath("userData"), compatibleModelKeyFileName); }
+export async function getCompatibleModelApiKeyStatus(): Promise<GeminiApiKeyStatus> {
+  const encryptionAvailable = geminiEncryptionAvailable();
+  const filePath = compatibleModelKeyPath();
+  if (!existsSync(filePath)) return { configured: false, encryptionAvailable };
+  try {
+    const info = await stat(filePath);
+    return { configured: true, encryptionAvailable, updatedAt: info.mtime.toISOString() };
+  } catch {
+    return { configured: false, encryptionAvailable };
+  }
+}
+export async function setCompatibleModelApiKey(rawKey: string): Promise<GeminiApiKeyResult> {
+  const key = typeof rawKey === "string" ? rawKey.trim() : "";
+  if (!key || key.length < minGeminiKeyLength || key.length > maxGeminiKeyLength || /[\s\u0000-\u001f]/.test(key)) {
+    return { ok: false, status: { configured: false, encryptionAvailable: geminiEncryptionAvailable() }, error: "invalid-key" };
+  }
+  if (!geminiEncryptionAvailable()) return { ok: false, status: { configured: false, encryptionAvailable: false }, error: "encryption-unavailable" };
+  const userDataPath = app.getPath("userData");
+  const filePath = compatibleModelKeyPath();
+  const tempPath = path.join(userDataPath, compatibleModelKeyTempFileName);
+  try {
+    await mkdir(userDataPath, { recursive: true });
+    await writeFile(tempPath, safeStorage.encryptString(key), { mode: 0o600 });
+    await chmod(tempPath, 0o600);
+    await rename(tempPath, filePath);
+    return { ok: true, status: await getCompatibleModelApiKeyStatus() };
+  } catch {
+    await rm(tempPath, { force: true }).catch(() => undefined);
+    return { ok: false, status: { configured: existsSync(filePath), encryptionAvailable: true }, error: "storage-failed" };
+  }
+}
+export async function clearCompatibleModelApiKey(): Promise<GeminiApiKeyResult> {
+  try {
+    await rm(compatibleModelKeyPath(), { force: true });
+    await rm(path.join(app.getPath("userData"), compatibleModelKeyTempFileName), { force: true }).catch(() => undefined);
+    return { ok: true, status: await getCompatibleModelApiKeyStatus() };
+  } catch {
+    return { ok: false, status: { configured: true, encryptionAvailable: geminiEncryptionAvailable() }, error: "removal-failed" };
+  }
+}
+export async function readCompatibleModelApiKey(): Promise<string | null> {
+  const filePath = compatibleModelKeyPath();
+  if (!existsSync(filePath)) return null;
+  if (!geminiEncryptionAvailable()) throw new GeminiKeyUnavailableError();
+  try {
+    return safeStorage.decryptString(await readFile(filePath));
+  } catch {
+    throw new GeminiKeyUnavailableError();
+  }
+}
+
+/** Anthropic Messages API key, stored independently from other model providers. */
+const anthropicModelKeyFileName = "anthropic-model-api.key";
+const anthropicModelKeyTempFileName = "anthropic-model-api.key.tmp";
+function anthropicModelKeyPath(): string { return path.join(app.getPath("userData"), anthropicModelKeyFileName); }
+export async function getAnthropicModelApiKeyStatus(): Promise<GeminiApiKeyStatus> {
+  const encryptionAvailable = geminiEncryptionAvailable();
+  const filePath = anthropicModelKeyPath();
+  if (!existsSync(filePath)) return { configured: false, encryptionAvailable };
+  try {
+    const info = await stat(filePath);
+    return { configured: true, encryptionAvailable, updatedAt: info.mtime.toISOString() };
+  } catch {
+    return { configured: false, encryptionAvailable };
+  }
+}
+export async function setAnthropicModelApiKey(rawKey: string): Promise<GeminiApiKeyResult> {
+  const key = typeof rawKey === "string" ? rawKey.trim() : "";
+  if (!key || key.length < minGeminiKeyLength || key.length > maxGeminiKeyLength || /[\s\u0000-\u001f]/.test(key)) {
+    return { ok: false, status: { configured: false, encryptionAvailable: geminiEncryptionAvailable() }, error: "invalid-key" };
+  }
+  if (!geminiEncryptionAvailable()) return { ok: false, status: { configured: false, encryptionAvailable: false }, error: "encryption-unavailable" };
+  const userDataPath = app.getPath("userData");
+  const filePath = anthropicModelKeyPath();
+  const tempPath = path.join(userDataPath, anthropicModelKeyTempFileName);
+  try {
+    await mkdir(userDataPath, { recursive: true });
+    await writeFile(tempPath, safeStorage.encryptString(key), { mode: 0o600 });
+    await chmod(tempPath, 0o600);
+    await rename(tempPath, filePath);
+    return { ok: true, status: await getAnthropicModelApiKeyStatus() };
+  } catch {
+    await rm(tempPath, { force: true }).catch(() => undefined);
+    return { ok: false, status: { configured: existsSync(filePath), encryptionAvailable: true }, error: "storage-failed" };
+  }
+}
+export async function clearAnthropicModelApiKey(): Promise<GeminiApiKeyResult> {
+  try {
+    await rm(anthropicModelKeyPath(), { force: true });
+    await rm(path.join(app.getPath("userData"), anthropicModelKeyTempFileName), { force: true }).catch(() => undefined);
+    return { ok: true, status: await getAnthropicModelApiKeyStatus() };
+  } catch {
+    return { ok: false, status: { configured: true, encryptionAvailable: geminiEncryptionAvailable() }, error: "removal-failed" };
+  }
+}
+export async function readAnthropicModelApiKey(): Promise<string | null> {
+  const filePath = anthropicModelKeyPath();
+  if (!existsSync(filePath)) return null;
+  if (!geminiEncryptionAvailable()) throw new GeminiKeyUnavailableError();
+  try {
+    return safeStorage.decryptString(await readFile(filePath));
+  } catch {
+    throw new GeminiKeyUnavailableError();
+  }
 }

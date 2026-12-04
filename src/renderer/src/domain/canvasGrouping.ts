@@ -8,7 +8,7 @@
  * Section geometry is persisted in canvas coordinates. Legacy group records
  * without bounds still derive a temporary rectangle from member positions.
  */
-import type { CanvasGroup, CanvasGroupLayout, CanvasGroupPadding, ScatterNode } from "../../../shared/types";
+import type { CanvasGroup, CanvasGroupCrossAlignment, CanvasGroupLayout, CanvasGroupPadding, ScatterNode } from "../../../shared/types";
 
 export interface CanvasBox {
   x: number;
@@ -35,6 +35,10 @@ export const defaultGroupLayout = (axis: "horizontal" | "vertical" = "horizontal
   gap: GROUP_LAYOUT_GAP,
   padding: defaultGroupPadding(),
   alignment: "start",
+  alignX: "start",
+  alignY: "start",
+  widthSizing: "hug",
+  heightSizing: "hug",
   childOrder: [...childOrder]
 });
 
@@ -71,7 +75,34 @@ export function groupFrameBox(
     && Number.isFinite(group.bounds.y)
     && Number.isFinite(group.bounds.width)
     && Number.isFinite(group.bounds.height)) {
-    return { ...group.bounds };
+    const box = { ...group.bounds };
+    if (group.layout?.widthSizing === "hug" || group.layout?.heightSizing === "hug") {
+      const children: CanvasBox[] = [];
+      for (const nodeId of group.nodeIds) {
+        const node = nodes.find((candidate) => candidate.id === nodeId);
+        if (node) children.push(nodeBox(node, boundsOf));
+      }
+      for (const childId of group.childGroupIds) {
+        const child = groups.find((candidate) => candidate.id === childId);
+        if (child) {
+          const childBox = groupFrameBox(child, nodes, groups, boundsOf);
+          if (childBox) children.push(childBox);
+        }
+      }
+      const inner = unionBox(children);
+      if (inner) {
+        const pad = paddingFor(group);
+        if (group.layout.widthSizing === "hug") {
+          box.x = inner.x - pad.left;
+          box.width = inner.width + pad.left + pad.right;
+        }
+        if (group.layout.heightSizing === "hug") {
+          box.y = inner.y - pad.top;
+          box.height = inner.height + pad.top + pad.bottom;
+        }
+      }
+    }
+    return box;
   }
   const boxes: CanvasBox[] = [];
   for (const nodeId of group.nodeIds) {
@@ -150,6 +181,7 @@ export interface RenderedGroup extends CanvasBox {
   name: string;
   depth: number;
   layout?: CanvasGroupLayout;
+  appearance?: CanvasGroup["appearance"];
 }
 
 /** Flat, depth-sorted list of section rectangles and their canvas-space bounds. */
@@ -162,7 +194,7 @@ export function renderedGroupFrames(
   const out: RenderedGroup[] = [];
   const walk = (group: CanvasGroup, depth: number): void => {
     const box = groupFrameBox(group, nodes, groups, boundsOf);
-    if (box) out.push({ ...box, id: group.id, name: group.name, depth, layout: group.layout });
+    if (box) out.push({ ...box, id: group.id, name: group.name, depth, layout: group.layout, appearance: group.appearance });
     for (const childId of group.childGroupIds) {
       const child = groups.find((g) => g.id === childId);
       if (child) walk(child, depth + 1);
@@ -182,6 +214,12 @@ function cloneGroup(g: CanvasGroup): CanvasGroup {
     ...g,
     nodeIds: [...g.nodeIds],
     childGroupIds: [...g.childGroupIds],
+    ...(g.appearance ? {
+      appearance: {
+        ...g.appearance,
+        ...(g.appearance.cornerRadii ? { cornerRadii: { ...g.appearance.cornerRadii } } : {})
+      }
+    } : {}),
     ...(g.bounds ? { bounds: { ...g.bounds } } : {})
   };
 }
@@ -476,10 +514,12 @@ export function tidyUpNodes(
 /** Order member ids along the main axis by canvas position, tie-break by id. */
 export function orderMembersAlongAxis(
   memberNodes: ScatterNode[],
-  axis: "horizontal" | "vertical"
+  axis: "horizontal" | "vertical" | "grid"
 ): string[] {
   const sorted = [...memberNodes].sort((a, b) => {
-    const delta = axis === "horizontal" ? a.position.x - b.position.x : a.position.y - b.position.y;
+    const delta = axis === "horizontal" ? a.position.x - b.position.x
+      : axis === "vertical" ? a.position.y - b.position.y
+        : a.position.y - b.position.y || a.position.x - b.position.x;
     if (Math.abs(delta) > Number.EPSILON) return delta;
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   });
@@ -525,7 +565,8 @@ export function applyGroupLayoutPositions(
       height: finiteSize(raw.height, 0)
     };
   });
-  const gap = Math.max(0, finiteNum(layout.gap, GROUP_LAYOUT_GAP));
+  const gapX = Math.max(0, finiteNum(layout.gapX ?? layout.gap, GROUP_LAYOUT_GAP));
+  const gapY = Math.max(0, finiteNum(layout.gapY ?? layout.gap, GROUP_LAYOUT_GAP));
   const pad = {
     top: Math.max(0, finiteNum(layout.padding.top, GROUP_PADDING)),
     right: Math.max(0, finiteNum(layout.padding.right, GROUP_PADDING)),
@@ -549,7 +590,8 @@ export function applyGroupLayoutPositions(
     const bf = baselineFrame as CanvasBox;
     const anchorX = finiteNum(bf.x, finiteMinX) + pad.left;
     const anchorY = finiteNum(bf.y, finiteMinY) + pad.top;
-    return emitLayoutPatch(ordered, boxes, gap, anchorX, anchorY, layout.axis, layout.alignment);
+    return emitLayoutPatch(ordered, boxes, gapX, gapY, anchorX, anchorY,
+      Math.max(0, bf.width - pad.left - pad.right), Math.max(0, bf.height - pad.top - pad.bottom), layout);
   }
   const frame = groupFrameBox(group, nodes, groups, boundsOf);
   const frameValid =
@@ -560,41 +602,82 @@ export function applyGroupLayoutPositions(
     Number.isFinite(frame.height);
   const anchorX = frameValid ? (frame as CanvasBox).x + pad.left : finiteMinX;
   const anchorY = frameValid ? (frame as CanvasBox).y + pad.top : finiteMinY;
-  return emitLayoutPatch(ordered, boxes, gap, anchorX, anchorY, layout.axis, layout.alignment);
+  return emitLayoutPatch(ordered, boxes, gapX, gapY, anchorX, anchorY,
+    frameValid ? Math.max(0, (frame as CanvasBox).width - pad.left - pad.right) : 0,
+    frameValid ? Math.max(0, (frame as CanvasBox).height - pad.top - pad.bottom) : 0,
+    layout);
 }
 
 function emitLayoutPatch(
   ordered: ScatterNode[],
   boxes: CanvasBox[],
-  gap: number,
+  gapX: number,
+  gapY: number,
   anchorX: number,
   anchorY: number,
-  axis: CanvasGroupLayout["axis"],
-  alignment: CanvasGroupLayout["alignment"]
+  availableWidth: number,
+  availableHeight: number,
+  layout: CanvasGroupLayout
 ): PositionPatch {
-  if (axis === "horizontal") {
-    const crossExtent = Math.max(...boxes.map((b) => b.height));
-    let cursor = anchorX;
-    return ordered.map((node, i) => {
-      const h = boxes[i].height;
-      let y = anchorY;
-      if (alignment === "center") y = anchorY + (crossExtent - h) / 2;
-      else if (alignment === "end") y = anchorY + crossExtent - h;
-      const patch = { id: node.id, x: cursor, y };
-      cursor += boxes[i].width + gap;
+  const alignX = layout.alignX ?? (layout.axis === "vertical" ? layout.alignment : "start");
+  const alignY = layout.alignY ?? (layout.axis === "horizontal" ? layout.alignment : "start");
+  const offset = (alignment: CanvasGroupCrossAlignment, available: number, content: number): number => {
+    const spare = Math.max(0, available - content);
+    return alignment === "center" ? spare / 2 : alignment === "end" ? spare : 0;
+  };
+
+  if (layout.axis === "horizontal") {
+    const contentWidth = boxes.reduce((sum, box) => sum + box.width, 0) + gapX * Math.max(0, boxes.length - 1);
+    const contentHeight = Math.max(...boxes.map((box) => box.height));
+    const width = layout.widthSizing === "hug" ? contentWidth : availableWidth;
+    const height = layout.heightSizing === "hug" ? contentHeight : availableHeight;
+    let cursor = anchorX + offset(alignX, width, contentWidth);
+    const y = anchorY + offset(alignY, height, contentHeight);
+    return ordered.map((node, index) => {
+      const patch = { id: node.id, x: cursor, y: y + offset(alignY, contentHeight, boxes[index].height) };
+      cursor += boxes[index].width + gapX;
       return patch;
     });
   }
-  const crossExtent = Math.max(...boxes.map((b) => b.width));
-  let cursor = anchorY;
-  return ordered.map((node, i) => {
-    const w = boxes[i].width;
-    let x = anchorX;
-    if (alignment === "center") x = anchorX + (crossExtent - w) / 2;
-    else if (alignment === "end") x = anchorX + crossExtent - w;
-    const patch = { id: node.id, x, y: cursor };
-    cursor += boxes[i].height + gap;
-    return patch;
+
+  if (layout.axis === "vertical") {
+    const contentWidth = Math.max(...boxes.map((box) => box.width));
+    const contentHeight = boxes.reduce((sum, box) => sum + box.height, 0) + gapY * Math.max(0, boxes.length - 1);
+    const width = layout.widthSizing === "hug" ? contentWidth : availableWidth;
+    const height = layout.heightSizing === "hug" ? contentHeight : availableHeight;
+    const x = anchorX + offset(alignX, width, contentWidth);
+    let cursor = anchorY + offset(alignY, height, contentHeight);
+    return ordered.map((node, index) => {
+      const patch = { id: node.id, x: x + offset(alignX, contentWidth, boxes[index].width), y: cursor };
+      cursor += boxes[index].height + gapY;
+      return patch;
+    });
+  }
+
+  const columns = Math.max(1, Math.min(50, Math.round(layout.gridColumns || 2)));
+  const rows = Math.ceil(ordered.length / columns);
+  const columnWidths = Array.from({ length: Math.min(columns, ordered.length) }, (_, column) =>
+    Math.max(...boxes.filter((_, index) => index % columns === column).map((box) => box.width)));
+  const rowHeights = Array.from({ length: rows }, (_, row) =>
+    Math.max(...boxes.slice(row * columns, (row + 1) * columns).map((box) => box.height)));
+  const contentWidth = columnWidths.reduce((sum, width) => sum + width, 0) + gapX * Math.max(0, columnWidths.length - 1);
+  const contentHeight = rowHeights.reduce((sum, height) => sum + height, 0) + gapY * Math.max(0, rows - 1);
+  const frameWidth = layout.widthSizing === "hug" ? contentWidth : availableWidth;
+  const frameHeight = layout.heightSizing === "hug" ? contentHeight : availableHeight;
+  const columnX: number[] = [];
+  const rowY: number[] = [];
+  let xCursor = anchorX + offset(alignX, frameWidth, contentWidth);
+  for (const width of columnWidths) { columnX.push(xCursor); xCursor += width + gapX; }
+  let yCursor = anchorY + offset(alignY, frameHeight, contentHeight);
+  for (const height of rowHeights) { rowY.push(yCursor); yCursor += height + gapY; }
+  return ordered.map((node, index) => {
+    const column = index % columns;
+    const row = Math.floor(index / columns);
+    return {
+      id: node.id,
+      x: columnX[column] + offset(alignX, columnWidths[column], boxes[index].width),
+      y: rowY[row] + offset(alignY, rowHeights[row], boxes[index].height)
+    };
   });
 }
 
