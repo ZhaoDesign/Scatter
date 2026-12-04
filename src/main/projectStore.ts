@@ -1,5 +1,5 @@
 import { app, clipboard, dialog, nativeImage, shell } from "electron";
-import { mkdir, readFile, writeFile, copyFile, stat, lstat, realpath, rm, readdir } from "node:fs/promises";
+import { mkdir, readFile, writeFile, copyFile, stat, lstat, realpath, rm, readdir, rename } from "node:fs/promises";
 import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -83,6 +83,27 @@ function isLegacyAnalysisNode(node: ScatterNode): boolean {
 
 function now(): string {
   return new Date().toISOString();
+}
+
+/** Replace a JSON document atomically and retain the previous version as a recovery backup. */
+async function writeFileAtomically(filePath: string, contents: string): Promise<void> {
+  const temporaryPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+  const backupPath = `${filePath}.bak`;
+  await writeFile(temporaryPath, contents, "utf8");
+  let movedPrevious = false;
+  try {
+    if (existsSync(filePath)) {
+      await rm(backupPath, { force: true });
+      await rename(filePath, backupPath);
+      movedPrevious = true;
+    }
+    await rename(temporaryPath, filePath);
+  } catch (error) {
+    if (movedPrevious && !existsSync(filePath)) await rename(backupPath, filePath).catch(() => undefined);
+    throw error;
+  } finally {
+    await rm(temporaryPath, { force: true }).catch(() => undefined);
+  }
 }
 
 function appDataPath(fileName: string): string {
@@ -505,7 +526,7 @@ function normalizeProjectCanvasIndex(value: unknown): ProjectCanvasIndex | null 
 }
 
 async function writeProjectCanvasIndex(projectPath: string, index: ProjectCanvasIndex): Promise<void> {
-  await writeFile(projectIndexPath(projectPath), JSON.stringify(index, null, 2), "utf8");
+  await writeFileAtomically(projectIndexPath(projectPath), JSON.stringify(index, null, 2));
 }
 
 async function ensureProjectCanvasIndex(projectPath: string): Promise<ProjectCanvasIndex> {
@@ -576,9 +597,9 @@ async function ensureProjectCanvasIndex(projectPath: string): Promise<ProjectCan
     updatedAt: legacyDocument.updatedAt || now()
   };
   const index: ProjectCanvasIndex = { version: 1, name: projectNameFromPath(projectPath), activeCanvasId: id, canvases: [canvas] };
-  await writeFile(canvasDocumentPath(projectPath, id), JSON.stringify(migrated, null, 2), "utf8");
+  await writeFileAtomically(canvasDocumentPath(projectPath, id), JSON.stringify(migrated, null, 2));
   await writeProjectCanvasIndex(projectPath, index);
-  await writeFile(documentPath(projectPath), JSON.stringify(migrated, null, 2), "utf8");
+  await writeFileAtomically(documentPath(projectPath), JSON.stringify(migrated, null, 2));
   return index;
 }
 
@@ -766,7 +787,7 @@ export async function openKnownProject(projectPath: string, requestedCanvasId?: 
   const recoveredDocument = await reconcileProjectRunJournals(projectPath, normalizedDocument);
   const document = await prepareBrowserPlayableVideos(projectPath, recoveredDocument);
   if (JSON.stringify(document) !== JSON.stringify(rawDocument)) {
-    await writeFile(canvasDocumentPath(projectPath, selectedCanvas.id), JSON.stringify(document, null, 2), "utf8");
+    await writeFileAtomically(canvasDocumentPath(projectPath, selectedCanvas.id), JSON.stringify(document, null, 2));
   }
   await removePersistedTerminalPixverseRuns(projectPath, selectedCanvas.id);
   const updatedCanvas = { ...selectedCanvas, name: document.projectName, updatedAt: document.updatedAt || selectedCanvas.updatedAt };
@@ -777,7 +798,7 @@ export async function openKnownProject(projectPath: string, requestedCanvasId?: 
     activeCanvasId: selectedCanvas.id
   };
   await writeProjectCanvasIndex(projectPath, nextIndex);
-  await writeFile(documentPath(projectPath), JSON.stringify(document, null, 2), "utf8");
+  await writeFileAtomically(documentPath(projectPath), JSON.stringify(document, null, 2));
   const project: ScatterProjectInfo = {
     name: index.name || projectNameFromPath(projectPath),
     path: projectPath,
@@ -811,9 +832,9 @@ export async function createCanvas(projectPath: string): Promise<OpenProjectResu
     canvases: [...index.canvases, canvas],
     activeCanvasId: id
   };
-  await writeFile(canvasDocumentPath(projectPath, id), JSON.stringify(document, null, 2), "utf8");
+  await writeFileAtomically(canvasDocumentPath(projectPath, id), JSON.stringify(document, null, 2));
   await writeProjectCanvasIndex(projectPath, nextIndex);
-  await writeFile(documentPath(projectPath), JSON.stringify(document, null, 2), "utf8");
+  await writeFileAtomically(documentPath(projectPath), JSON.stringify(document, null, 2));
   const project: ScatterProjectInfo = {
     name: index.name || projectNameFromPath(projectPath),
     path: projectPath,
@@ -859,7 +880,7 @@ export async function renameCanvas(projectPath: string, canvasId: string, name: 
   const documentPathForCanvas = canvasDocumentPath(projectPath, canvasId);
   const document = JSON.parse(await readFile(documentPathForCanvas, "utf8")) as ScatterDocument;
   const renamedDocument = { ...document, projectName: normalizedName, updatedAt };
-  await writeFile(documentPathForCanvas, JSON.stringify(renamedDocument, null, 2), "utf8");
+  await writeFileAtomically(documentPathForCanvas, JSON.stringify(renamedDocument, null, 2));
 
   const nextIndex: ProjectCanvasIndex = {
     ...index,
@@ -867,7 +888,7 @@ export async function renameCanvas(projectPath: string, canvasId: string, name: 
   };
   await writeProjectCanvasIndex(projectPath, nextIndex);
   if (index.activeCanvasId === canvasId) {
-    await writeFile(documentPath(projectPath), JSON.stringify(renamedDocument, null, 2), "utf8");
+    await writeFileAtomically(documentPath(projectPath), JSON.stringify(renamedDocument, null, 2));
   }
   await upsertRecentProject({
     name: index.name || projectNameFromPath(projectPath),
@@ -1014,18 +1035,18 @@ export async function moveCanvas(projectPath: string, canvasId: string, targetPr
       canvases: [{ id: replacementId, name: replacementName, updatedAt: replacementAt }],
       activeCanvasId: replacementId
     };
-    await writeFile(canvasDocumentPath(projectPath, replacementId), JSON.stringify(sourceFallbackDocument, null, 2), "utf8");
+    await writeFileAtomically(canvasDocumentPath(projectPath, replacementId), JSON.stringify(sourceFallbackDocument, null, 2));
   }
 
-  await writeFile(canvasDocumentPath(targetProjectPath, movedCanvasId), JSON.stringify(movedDocument, null, 2), "utf8");
+  await writeFileAtomically(canvasDocumentPath(targetProjectPath, movedCanvasId), JSON.stringify(movedDocument, null, 2));
   await writeProjectCanvasIndex(targetProjectPath, nextTargetIndex);
-  await writeFile(documentPath(targetProjectPath), JSON.stringify(movedDocument, null, 2), "utf8");
+  await writeFileAtomically(documentPath(targetProjectPath), JSON.stringify(movedDocument, null, 2));
   await writeProjectCanvasIndex(projectPath, nextSourceIndex);
   if (sourceIndex.activeCanvasId === canvasId && remainingCanvases.length) {
     const replacementSourcePath = canvasDocumentPath(projectPath, nextSourceIndex.activeCanvasId);
-    await writeFile(documentPath(projectPath), await readFile(replacementSourcePath, "utf8"), "utf8");
+    await writeFileAtomically(documentPath(projectPath), await readFile(replacementSourcePath, "utf8"));
   } else if (sourceFallbackDocument) {
-    await writeFile(documentPath(projectPath), JSON.stringify(sourceFallbackDocument, null, 2), "utf8");
+    await writeFileAtomically(documentPath(projectPath), JSON.stringify(sourceFallbackDocument, null, 2));
   }
   await shell.trashItem(sourceCanvasPath);
 
@@ -1050,7 +1071,7 @@ export async function deleteCanvas(projectPath: string, canvasId: string): Promi
   await writeProjectCanvasIndex(projectPath, nextIndex);
   if (index.activeCanvasId === canvasId) {
     const nextDocument = JSON.parse(await readFile(canvasDocumentPath(projectPath, nextActiveCanvasId), "utf8")) as ScatterDocument;
-    await writeFile(documentPath(projectPath), JSON.stringify(nextDocument, null, 2), "utf8");
+    await writeFileAtomically(documentPath(projectPath), JSON.stringify(nextDocument, null, 2));
   }
   await upsertRecentProject({
     name: index.name || projectNameFromPath(projectPath),
@@ -1245,7 +1266,7 @@ async function saveDocumentNow(projectPath: string, document: ScatterDocument): 
   };
   await mkdir(scatterPath(projectPath), { recursive: true });
   await snapshotHistoryIfChanged(projectPath, next, targetDocumentPath);
-  await writeFile(targetDocumentPath, JSON.stringify(next, null, 2), "utf8");
+  await writeFileAtomically(targetDocumentPath, JSON.stringify(next, null, 2));
   const updatedCanvas = { id: selectedCanvasId, name: next.projectName, updatedAt: next.updatedAt };
   const nextIndex: ProjectCanvasIndex = {
     version: 1,
@@ -1255,7 +1276,7 @@ async function saveDocumentNow(projectPath: string, document: ScatterDocument): 
   };
   await writeProjectCanvasIndex(projectPath, nextIndex);
   if (index.activeCanvasId === selectedCanvasId) {
-    await writeFile(documentPath(projectPath), JSON.stringify(next, null, 2), "utf8");
+    await writeFileAtomically(documentPath(projectPath), JSON.stringify(next, null, 2));
   }
   await upsertRecentProject({
     name: index.name || projectNameFromPath(projectPath),

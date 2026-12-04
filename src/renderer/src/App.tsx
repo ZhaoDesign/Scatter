@@ -28,6 +28,7 @@ import {
   type ConnectionLineComponentProps
 } from "@xyflow/react";
 import { nanoid } from "nanoid";
+import { useShallow } from "zustand/react/shallow";
 import type {
   AchievementState,
   AppUpdateState,
@@ -122,6 +123,7 @@ import { CanvasGroupLayoutControls } from "./components/CanvasGroupLayoutControl
 import { CanvasGroupInspector } from "./components/CanvasGroupInspector";
 import { useScatterStore } from "./store/scatterStore";
 import { createWorkflowNode, isPixverseGenerationKind } from "./domain/seedanceWorkflow";
+import { suggestBatchPositions, suggestNodePosition } from "./domain/nodePlacement";
 import { hasContinuousVideoSegmentCoverage, normalizeReplicationScopes, parseReplicationSections, replicationSectionSpecs, replicationScopeSectionSpecs, type ReplicationScopeKind } from "./domain/replicationSections";
 import { geminiPhotoReversePrompt, parseGeminiPhotoAnalysis } from "./domain/geminiPhotoAnalysis";
 import {
@@ -181,7 +183,8 @@ const zoomOptions = [
   { label: "150%", value: 1.5 },
   { label: "200%", value: 2 }
 ];
-const CANVAS_AUTOSAVE_DEBOUNCE_MS = 1400;
+const CANVAS_AUTOSAVE_DEBOUNCE_MS = 800;
+const CANVAS_AUTOSAVE_MAX_WAIT_MS = 3000;
 
 const initialUpdateState = {
   status: "idle",
@@ -403,33 +406,6 @@ function nodeBounds(node: ScatterNode): { width: number; height: number } {
   };
 }
 
-function positionOverlapsNode(
-  position: FlowPosition,
-  node: ScatterNode,
-  candidateBounds = { width: TASK_NODE_WIDTH, height: TASK_NODE_HEIGHT }
-): boolean {
-  const margin = 32;
-  const bounds = nodeBounds(node);
-  const left = position.x;
-  const right = position.x + candidateBounds.width;
-  const top = position.y;
-  const bottom = position.y + candidateBounds.height;
-  const nodeLeft = node.position.x - margin;
-  const nodeRight = node.position.x + bounds.width + margin;
-  const nodeTop = node.position.y - margin;
-  const nodeBottom = node.position.y + bounds.height + margin;
-
-  return left < nodeRight && right > nodeLeft && top < nodeBottom && bottom > nodeTop;
-}
-
-function isOpenPosition(
-  position: FlowPosition,
-  nodes: ScatterNode[],
-  candidateBounds = { width: TASK_NODE_WIDTH, height: TASK_NODE_HEIGHT }
-): boolean {
-  return nodes.every((node) => !positionOverlapsNode(position, node, candidateBounds));
-}
-
 function positionIntersectsNode(position: FlowPosition, node: ScatterNode): boolean {
   const bounds = nodeBounds(node);
   const left = position.x;
@@ -486,26 +462,18 @@ function findConnectionDropPosition(dropPosition: FlowPosition, handleType: Conn
   return directionAdjusted;
 }
 
-function findOpenPositionNear(preferred: FlowPosition, nodes: ScatterNode[]): FlowPosition {
-  const base = roundPosition(preferred);
-  if (isOpenPosition(base, nodes)) return base;
-
-  const stepX = TASK_NODE_WIDTH + TASK_NODE_HORIZONTAL_GAP;
-  const stepY = TASK_NODE_HEIGHT + TASK_NODE_VERTICAL_GAP;
-  for (let ring = 1; ring <= 6; ring += 1) {
-    for (let column = -ring; column <= ring; column += 1) {
-      for (let row = -ring; row <= ring; row += 1) {
-        if (Math.abs(column) !== ring && Math.abs(row) !== ring) continue;
-        const candidate = roundPosition({
-          x: preferred.x + column * stepX,
-          y: preferred.y + row * stepY
-        });
-        if (isOpenPosition(candidate, nodes)) return candidate;
-      }
-    }
-  }
-
-  return base;
+function findOpenPositionNear(
+  preferred: FlowPosition,
+  nodes: ScatterNode[],
+  candidateBounds = { width: TASK_NODE_WIDTH, height: TASK_NODE_HEIGHT }
+): FlowPosition {
+  return suggestNodePosition(
+    roundPosition(preferred),
+    candidateBounds,
+    nodes.map((node) => ({ ...node.position, ...nodeBounds(node) })),
+    "near",
+    TASK_NODE_VERTICAL_GAP
+  );
 }
 
 function findOpenPositionToRight(
@@ -513,23 +481,13 @@ function findOpenPositionToRight(
   nodes: ScatterNode[],
   candidateBounds = { width: TASK_NODE_WIDTH, height: TASK_NODE_HEIGHT }
 ): FlowPosition {
-  const base = roundPosition(preferred);
-  if (isOpenPosition(base, nodes, candidateBounds)) return base;
-
-  const stepX = candidateBounds.width + TASK_NODE_HORIZONTAL_GAP;
-  const stepY = candidateBounds.height + TASK_NODE_VERTICAL_GAP;
-  const rowOffsets = [0, 1, -1, 2, -2, 3, -3, 4, -4];
-  for (let column = 0; column <= 4; column += 1) {
-    for (const row of rowOffsets) {
-      const candidate = roundPosition({
-        x: preferred.x + column * stepX,
-        y: preferred.y + row * stepY
-      });
-      if (isOpenPosition(candidate, nodes, candidateBounds)) return candidate;
-    }
-  }
-
-  return base;
+  return suggestNodePosition(
+    roundPosition(preferred),
+    candidateBounds,
+    nodes.map((node) => ({ ...node.position, ...nodeBounds(node) })),
+    "right",
+    TASK_NODE_VERTICAL_GAP
+  );
 }
 
 function findOpenMediaOutputPositionToRight(preferred: FlowPosition, nodes: ScatterNode[]): FlowPosition {
@@ -559,24 +517,18 @@ function hasUnfilledConnectedMediaInput(nodeId: string, nodes: ScatterNode[], ed
   });
 }
 
-function findOpenPositionToLeft(preferred: FlowPosition, nodes: ScatterNode[]): FlowPosition {
-  const base = roundPosition(preferred);
-  if (isOpenPosition(base, nodes)) return base;
-
-  const stepX = TASK_NODE_WIDTH + TASK_NODE_HORIZONTAL_GAP;
-  const stepY = TASK_NODE_HEIGHT + TASK_NODE_VERTICAL_GAP;
-  const rowOffsets = [0, 1, -1, 2, -2, 3, -3, 4, -4];
-  for (let column = 0; column <= 4; column += 1) {
-    for (const row of rowOffsets) {
-      const candidate = roundPosition({
-        x: preferred.x - column * stepX,
-        y: preferred.y + row * stepY
-      });
-      if (isOpenPosition(candidate, nodes)) return candidate;
-    }
-  }
-
-  return base;
+function findOpenPositionToLeft(
+  preferred: FlowPosition,
+  nodes: ScatterNode[],
+  candidateBounds = { width: TASK_NODE_WIDTH, height: TASK_NODE_HEIGHT }
+): FlowPosition {
+  return suggestNodePosition(
+    roundPosition(preferred),
+    candidateBounds,
+    nodes.map((node) => ({ ...node.position, ...nodeBounds(node) })),
+    "left",
+    TASK_NODE_VERTICAL_GAP
+  );
 }
 
 function connectionFromStart(connectionStart: ConnectionStart, targetNodeId: string): Pick<ScatterEdge, "source" | "sourceHandle" | "target" | "targetHandle"> | null {
@@ -1131,7 +1083,43 @@ function App(): ReactElement {
     setSaving,
     removeAttachment: removeAttachmentFromStore,
     markNodeRun
-  } = useScatterStore();
+  } = useScatterStore(useShallow((state) => ({
+    project: state.project,
+    document: state.document,
+    nodes: state.nodes,
+    edges: state.edges,
+    groups: state.groups,
+    selectedNodeId: state.selectedNodeId,
+    drawer: state.drawer,
+    theme: state.theme,
+    canUndo: state.canUndo,
+    canRedo: state.canRedo,
+    isSaving: state.isSaving,
+    setProjectDocument: state.setProjectDocument,
+    renameProjectName: state.renameProjectName,
+    renameCanvasName: state.renameCanvasName,
+    clearProject: state.clearProject,
+    replaceCanvasLive: state.replaceCanvasLive,
+    commitCanvasChange: state.commitCanvasChange,
+    beginHistoryTransaction: state.beginHistoryTransaction,
+    commitHistoryTransaction: state.commitHistoryTransaction,
+    cancelHistoryTransaction: state.cancelHistoryTransaction,
+    undo: state.undo,
+    redo: state.redo,
+    updateNodeData: state.updateNodeData,
+    appendAttachments: state.appendAttachments,
+    setSelectedNodeId: state.setSelectedNodeId,
+    setDrawer: state.setDrawer,
+    setTheme: state.setTheme,
+    setStatus: state.setStatus,
+    setPixverseImageDefaultModel: state.setPixverseImageDefaultModel,
+    pixverseHiddenModels: state.pixverseHiddenModels,
+    setPixverseHiddenModels: state.setPixverseHiddenModels,
+    setRunningNodeId: state.setRunningNodeId,
+    setSaving: state.setSaving,
+    removeAttachment: state.removeAttachment,
+    markNodeRun: state.markNodeRun
+  })));
 
   // Recover legacy depth outputs in the currently open canvas as well as when
   // a project is loaded. Some saved graphs contain the output node reference
@@ -1256,6 +1244,7 @@ function App(): ReactElement {
   const isWindows = appPlatform === "win32";
   const supportsMacAutomation = appPlatform === "darwin";
   const saveTimerRef = useRef<number | null>(null);
+  const saveFirstChangeAtRef = useRef<number | null>(null);
   const historyPreviewRequestRef = useRef(0);
   const historyPreviewActiveRef = useRef(false);
   const canvasViewportRef = useRef(canvasViewport);
@@ -2192,6 +2181,7 @@ function App(): ReactElement {
         : null;
       if (latestKey === documentKey) {
         lastSavedDocumentKeyRef.current = documentKey;
+        saveFirstChangeAtRef.current = null;
         setStatus(t("status.saved"));
       }
       return true;
@@ -2205,6 +2195,8 @@ function App(): ReactElement {
 
   const retryCanvasSave = useCallback((identity: string): void => {
     if (saveTimerRef.current) return;
+    if (saveFirstChangeAtRef.current === null) saveFirstChangeAtRef.current = Date.now();
+    const maxWaitRemaining = Math.max(0, CANVAS_AUTOSAVE_MAX_WAIT_MS - (Date.now() - saveFirstChangeAtRef.current));
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null;
       if (nodeDragActiveRef.current) return;
@@ -2224,7 +2216,7 @@ function App(): ReactElement {
       if (documentKey !== lastSavedDocumentKeyRef.current) {
         void saveDocumentSnapshot(snapshot.project, document, documentKey);
       }
-    }, CANVAS_AUTOSAVE_DEBOUNCE_MS);
+    }, Math.min(CANVAS_AUTOSAVE_DEBOUNCE_MS, maxWaitRemaining));
   }, [saveDocumentSnapshot]);
 
   const flushCurrentCanvasSave = useCallback(async (): Promise<void> => {
@@ -2251,6 +2243,8 @@ function App(): ReactElement {
           retryCanvasSave(snapshot.identity);
           throw new Error(t("status.saveFailed"));
         }
+      } else {
+        saveFirstChangeAtRef.current = null;
       }
 
       const latest = latestDocumentSnapshotRef.current;
@@ -2275,6 +2269,7 @@ function App(): ReactElement {
       const shouldRevealCanvas = useScatterStore.getState().project === null;
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
+      saveFirstChangeAtRef.current = null;
       const identity = projectCanvasIdentity(result.project);
       loadedProjectIdentityRef.current = identity;
       skipNextAutosaveIdentityRef.current = identity;
@@ -2426,6 +2421,19 @@ function App(): ReactElement {
   }, [flushCurrentCanvasSave, hydrateProject, project, refreshRecentProjects, setStatus, t]);
 
   useEffect(() => {
+    const flushWhenHidden = (): void => {
+      if (document.visibilityState === "hidden") void flushCurrentCanvasSave().catch(() => undefined);
+    };
+    const flushOnPageHide = (): void => { void flushCurrentCanvasSave().catch(() => undefined); };
+    document.addEventListener("visibilitychange", flushWhenHidden);
+    window.addEventListener("pagehide", flushOnPageHide);
+    return () => {
+      document.removeEventListener("visibilitychange", flushWhenHidden);
+      window.removeEventListener("pagehide", flushOnPageHide);
+    };
+  }, [flushCurrentCanvasSave]);
+
+  useEffect(() => {
     if (!project || loadedProjectIdentityRef.current !== projectCanvasIdentity(project)) return;
     if (nodeDragActiveRef.current) return;
     const identity = projectCanvasIdentity(project);
@@ -2434,6 +2442,8 @@ function App(): ReactElement {
       return;
     }
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    if (saveFirstChangeAtRef.current === null) saveFirstChangeAtRef.current = Date.now();
+    const maxWaitRemaining = Math.max(0, CANVAS_AUTOSAVE_MAX_WAIT_MS - (Date.now() - saveFirstChangeAtRef.current));
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null;
       if (nodeDragActiveRef.current) return;
@@ -2452,7 +2462,7 @@ function App(): ReactElement {
       const documentKey = documentContentKeyFromDocument(nextDocument);
       if (documentKey === lastSavedDocumentKeyRef.current) return;
       void saveDocumentSnapshot(snapshot.project, nextDocument, documentKey);
-    }, CANVAS_AUTOSAVE_DEBOUNCE_MS);
+    }, Math.min(CANVAS_AUTOSAVE_DEBOUNCE_MS, maxWaitRemaining));
     return () => {
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     };
@@ -2506,15 +2516,12 @@ function App(): ReactElement {
 
   const addNode = useCallback((kind: WorkflowNodeKind = "task") => {
     if (!project || !isCanvasView) return;
-    const position = selectedNode
-      ? findOpenPositionToRight(
-          {
-            x: selectedNode.position.x + nodeBounds(selectedNode).width + TASK_NODE_HORIZONTAL_GAP,
-            y: selectedNode.position.y
-          },
-          nodes
-        )
-      : findOpenPositionNear(getVisibleCanvasCenterPosition(), nodes);
+    const preferred = selectedNode
+      ? {
+          x: selectedNode.position.x + nodeBounds(selectedNode).width + TASK_NODE_HORIZONTAL_GAP,
+          y: selectedNode.position.y
+        }
+      : getVisibleCanvasCenterPosition();
     const titles: Partial<Record<WorkflowNodeKind, string>> = {
       "generic-prompt": t("workflow.genericPromptNode"),
       "model-call": t("workflow.modelCallNode"),
@@ -2541,8 +2548,11 @@ function App(): ReactElement {
       "multitrack-editor": t("workflow.multitrackEditorNode")
     };
     const node = kind === "task"
-      ? emptyNode(position, nodes, t)
-      : createWorkflowNode(kind, position, titles[kind] || kind);
+      ? emptyNode(preferred, nodes, t)
+      : createWorkflowNode(kind, preferred, titles[kind] || kind);
+    node.position = selectedNode
+      ? findOpenPositionToRight(preferred, nodes, nodeBounds(node))
+      : findOpenPositionNear(preferred, nodes, nodeBounds(node));
     if (kind === "model-call") {
       node.data.modelProvider = modelCallDefaultProvider;
       node.data.modelName = modelCallDefaultModel;
@@ -2838,6 +2848,16 @@ function App(): ReactElement {
       } else {
         newNode = { ...emptyNode(position, nodes, t), selected: true };
       }
+      const actualSize = nodeBounds(newNode);
+      newNode.position = side === "right"
+        ? findOpenPositionToRight({
+            x: sourceNode.position.x + sourceBounds.width + TASK_NODE_HORIZONTAL_GAP,
+            y: sourceNode.position.y
+          }, nodes, actualSize)
+        : findOpenPositionToLeft({
+            x: sourceNode.position.x - actualSize.width - TASK_NODE_HORIZONTAL_GAP,
+            y: sourceNode.position.y
+          }, nodes, actualSize);
       const connection =
         side === "right"
           ? { source: sourceNode.id, target: newNode.id }
@@ -6302,6 +6322,7 @@ function App(): ReactElement {
     const identity = projectCanvasIdentity(project);
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = null;
+    saveFirstChangeAtRef.current = null;
     let document: ScatterDocument;
     try {
       document = await window.scatter.restoreHistoryVersion(project.path, versionId, project.canvasId);
@@ -7975,26 +7996,25 @@ function App(): ReactElement {
     const anchor = mouseInsideCanvas
       ? flowInstanceRef.current?.screenToFlowPosition(mouse)
       : undefined;
-    const basePosition = anchor
-      ? { x: anchor.x - TASK_NODE_WIDTH / 2, y: anchor.y - TASK_NODE_HEIGHT / 2 }
-      : getVisibleCanvasCenterPosition();
-
-    const pastedNodes: ScatterNode[] = [];
-    for (const [index, attachment] of mediaAttachments.entries()) {
+    const basePosition = anchor ? { x: anchor.x - TASK_NODE_WIDTH / 2, y: anchor.y - TASK_NODE_HEIGHT / 2 } : getVisibleCanvasCenterPosition();
+    const pastedNodes = mediaAttachments.map((attachment) => {
       const kind: WorkflowNodeKind = attachment.kind === "image" ? "image-reference" : attachment.kind === "video" ? "video-reference" : "audio-reference";
-      const preferred = {
-        x: basePosition.x + index * (TASK_NODE_WIDTH + TASK_NODE_HORIZONTAL_GAP),
-        y: basePosition.y
-      };
-      const position = dropScreenPosition
-        ? roundPosition(preferred)
-        : findOpenPositionNear(preferred, [...currentNodes, ...pastedNodes]);
-      const node = createWorkflowNode(kind, position, attachment.originalName || t(kind === "image-reference" ? "workflow.imageNode" : kind === "video-reference" ? "workflow.videoNode" : "workflow.audioNode"));
+      const node = createWorkflowNode(kind, basePosition, attachment.originalName || t(kind === "image-reference" ? "workflow.imageNode" : kind === "video-reference" ? "workflow.videoNode" : "workflow.audioNode"));
       node.data.attachments = [{ ...attachment }];
       if (attachment.kind === "audio") node.data.mediaKind = "audio";
       node.selected = true;
-      pastedNodes.push(node);
-    }
+      return node;
+    });
+    const placementOrigin = anchor
+      ? { x: anchor.x - nodeBounds(pastedNodes[0]).width / 2, y: anchor.y - nodeBounds(pastedNodes[0]).height / 2 }
+      : basePosition;
+    const positions = suggestBatchPositions(
+      placementOrigin,
+      pastedNodes.map((node) => nodeBounds(node)),
+      currentNodes.map((node) => ({ ...node.position, ...nodeBounds(node) })),
+      TASK_NODE_VERTICAL_GAP
+    );
+    pastedNodes.forEach((node, index) => { node.position = positions[index]; });
 
     commitCanvasChange({
       nodes: [...currentNodes.map((node) => ({ ...node, selected: false })), ...pastedNodes]
