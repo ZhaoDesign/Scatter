@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactElement } from "react";
 import * as RadixDialog from "@radix-ui/react-dialog";
-import type { HistoryVersion } from "../../../shared/types";
+import type { GenerationRunRecord, HistoryVersion } from "../../../shared/types";
 import { useI18n } from "../lib/i18n";
 import { Icon } from "./ui/icon";
 import { IconButton } from "./ui/icon-button";
@@ -10,14 +10,18 @@ interface HistoryDialogProps {
   projectPath: string | null;
   canvasId?: string;
   refreshKey?: number;
+  generationRuns?: GenerationRunRecord[];
+  existingOutputNodeIds?: string[];
+  existingOutputAttachmentIds?: string[];
   previewingVersionId?: string | null;
   onOpenChange: (open: boolean) => void;
   onPreview: (versionId: string) => Promise<void>;
   onRestore: (versionId: string) => Promise<void>;
   onCreateVersion: (label: string) => Promise<void>;
+  onSelectOutput: (nodeId: string) => void;
 }
 
-export function HistoryDialog({ open, projectPath, canvasId, refreshKey = 0, previewingVersionId = null, onOpenChange, onPreview, onRestore, onCreateVersion }: HistoryDialogProps): ReactElement {
+export function HistoryDialog({ open, projectPath, canvasId, refreshKey = 0, generationRuns = [], existingOutputNodeIds = [], existingOutputAttachmentIds = [], previewingVersionId = null, onOpenChange, onPreview, onRestore, onCreateVersion, onSelectOutput }: HistoryDialogProps): ReactElement {
   const { t, language } = useI18n();
   const [versions, setVersions] = useState<HistoryVersion[]>([]);
   const [restoringId, setRestoringId] = useState<string | null>(null);
@@ -29,6 +33,7 @@ export function HistoryDialog({ open, projectPath, canvasId, refreshKey = 0, pre
   const [namedExpanded, setNamedExpanded] = useState(true);
   const [reloadToken, setReloadToken] = useState(0);
   const [now, setNow] = useState(Date.now());
+  const [activeTab, setActiveTab] = useState<"canvas" | "runs">("canvas");
 
   useEffect(() => {
     if (!open || !projectPath) return;
@@ -90,6 +95,13 @@ export function HistoryDialog({ open, projectPath, canvasId, refreshKey = 0, pre
       hour: "numeric",
       minute: "2-digit"
     });
+  }
+
+  function formatRunStatus(status: GenerationRunRecord["status"]): string {
+    if (status === "running") return t("history.runStatus.running");
+    if (status === "completed") return t("history.runStatus.completed");
+    if (status === "cancelled") return t("history.runStatus.cancelled");
+    return t("history.runStatus.failed");
   }
 
   function versionRow(version: HistoryVersion): ReactElement {
@@ -160,6 +172,10 @@ export function HistoryDialog({ open, projectPath, canvasId, refreshKey = 0, pre
             </div>
           </header>
           <p className="history-panel-hint" id="history-panel-shortcut-hint">{t("history.shortcutHint")}</p>
+          <div className="history-panel-tabs" role="tablist" aria-label={t("history.title")}>
+            <button type="button" role="tab" aria-selected={activeTab === "canvas"} className={activeTab === "canvas" ? "is-active" : ""} onClick={() => setActiveTab("canvas")}>{t("history.canvasTab")}</button>
+            <button type="button" role="tab" aria-selected={activeTab === "runs"} className={activeTab === "runs" ? "is-active" : ""} onClick={() => setActiveTab("runs")}>{t("history.generationTab", { count: generationRuns.length })}</button>
+          </div>
           {createFormOpen ? (
             <div className="history-panel-create-form">
               <input
@@ -179,7 +195,7 @@ export function HistoryDialog({ open, projectPath, canvasId, refreshKey = 0, pre
             </div>
           ) : null}
           {error ? <p className="history-panel-error" role="alert">{error}</p> : null}
-          <div className="history-panel-list">
+          {activeTab === "canvas" ? <div className="history-panel-list">
             <div className="history-panel-latest">
               <span className="history-panel-latest-icon"><Icon name="history" size={15} /></span>
               <span className="history-panel-version-copy">
@@ -205,7 +221,55 @@ export function HistoryDialog({ open, projectPath, canvasId, refreshKey = 0, pre
               </section>
             ) : null}
             {!autosaves.length && !manualVersions.length ? <p className="history-panel-empty">{t("history.empty")}</p> : null}
-          </div>
+          </div> : (
+            <div className="history-panel-run-list">
+              {!generationRuns.length ? <p className="history-panel-empty">{t("history.generationEmpty")}</p> : null}
+              {generationRuns.map((run) => (
+                <article className={`history-panel-run is-${run.status}`} key={run.runId}>
+                  <header>
+                    <div className="history-panel-version-copy">
+                      <strong>{run.nodeTitle} · {t("history.runNumber", { number: run.runNumber })}</strong>
+                      <small>{new Date(run.startedAt).toLocaleString(language === "zh" ? "zh-CN" : "en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} · {formatRunStatus(run.status)}</small>
+                    </div>
+                    {run.model ? <span className="history-panel-run-model">{run.model}</span> : null}
+                  </header>
+                  {run.prompt ? <details className="history-panel-run-prompt"><summary>{t("history.runPrompt")}</summary><p>{run.prompt}</p></details> : null}
+                  {Object.keys(run.parameters).length ? <details className="history-panel-run-prompt"><summary>{t("history.runParameters")}</summary><pre>{JSON.stringify(run.parameters, null, 2)}</pre></details> : null}
+                  {run.taskIds.length ? <p className="history-panel-run-ids">{t("history.runTaskIds")}: {run.taskIds.join(", ")}</p> : null}
+                  {run.status === "running" && (run.progress !== undefined || run.progressLabel || run.estimatedWaitSeconds !== undefined || run.queuePosition !== undefined) ? (
+                    <div className="history-panel-run-progress">
+                      {run.progress !== undefined ? <progress max={100} value={run.progress} aria-label={run.progressLabel || formatRunStatus(run.status)} /> : null}
+                      <span>{run.progressLabel || (run.progress !== undefined ? `${Math.round(run.progress)}%` : formatRunStatus(run.status))}</span>
+                      {run.queuePosition !== undefined ? <small>#{run.queuePosition}</small> : null}
+                      {run.estimatedWaitSeconds !== undefined ? <small>{t("history.runEta", { seconds: Math.max(0, Math.round(run.estimatedWaitSeconds)) })}</small> : null}
+                    </div>
+                  ) : null}
+                  {run.outputs.length ? <div className="history-panel-run-outputs">
+                    {run.outputs.map((output) => {
+                      const deleted = Boolean(output.outputNodeId && (!existingOutputNodeIds.includes(output.outputNodeId)
+                        || !existingOutputAttachmentIds.includes(output.attachment.id)));
+                      return (
+                        <button
+                          className={`history-panel-run-output ${deleted ? "is-deleted" : ""}`}
+                          type="button"
+                          key={`${run.runId}-${output.index}-${output.attachment.id}`}
+                          disabled={!output.outputNodeId || deleted}
+                          onClick={() => output.outputNodeId && onSelectOutput(output.outputNodeId)}
+                          title={output.attachment.originalName}
+                        >
+                          {output.attachment.kind === "image" ? <img src={output.attachment.fileUrl} alt="" loading="lazy" /> : <Icon name={output.attachment.kind === "video" ? "video" : "audio"} size={18} />}
+                          <span>{output.attachment.originalName}</span>
+                          {deleted ? <small>{t("history.runOutputDeleted")}</small> : null}
+                        </button>
+                      );
+                    })}
+                  </div> : null}
+                  {run.outputText ? <details className="history-panel-run-prompt"><summary>{t("history.runOutputText")}</summary><p>{run.outputText}</p></details> : null}
+                  {run.error ? <p className="history-panel-run-error">{run.error}</p> : null}
+                </article>
+              ))}
+            </div>
+          )}
         </RadixDialog.Content>
       </RadixDialog.Portal>
     </RadixDialog.Root>

@@ -1003,6 +1003,35 @@ export interface AttachmentInput {
   eagleAnnotation?: string;
 }
 
+export interface GenerationRunOutput {
+  outputNodeId?: string;
+  index: number;
+  attachment: Attachment;
+}
+
+/** Per-attempt provenance retained on the source node, including failed runs. */
+export interface GenerationRunRecord {
+  runId: string;
+  nodeId: string;
+  nodeKind: WorkflowNodeKind;
+  nodeTitle: string;
+  runNumber: number;
+  status: "running" | "completed" | "failed" | "cancelled";
+  startedAt: string;
+  completedAt?: string;
+  prompt?: string;
+  model?: string;
+  parameters: Record<string, unknown>;
+  taskIds: string[];
+  outputs: GenerationRunOutput[];
+  progress?: number;
+  progressLabel?: string;
+  queuePosition?: number;
+  estimatedWaitSeconds?: number;
+  outputText?: string;
+  error?: string;
+}
+
 export interface EagleBridgeStatus {
   installed: boolean;
   connected: boolean;
@@ -1151,6 +1180,8 @@ export interface ScatterNodeData extends Record<string, unknown> {
   planMode: boolean;
   runMode: RunMode;
   lastRunAt?: string;
+  /** Unified per-execution provenance, independent from the node's current output slot. */
+  generationRunHistory?: GenerationRunRecord[];
   /** Codex Skill names applied to this task node. */
   skills?: string[];
   /** Model call configuration and result; secret keys stay in the main process. */

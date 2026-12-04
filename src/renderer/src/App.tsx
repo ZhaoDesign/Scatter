@@ -58,6 +58,7 @@ import type {
   TimelineComposition,
   ThemePreference,
   HistoryVersionDetail,
+  GenerationRunRecord,
   VideoGenerationReferenceRole,
   VideoGenerationReferenceSnapshot,
   VideoGenerationSnapshot,
@@ -128,6 +129,7 @@ import { createWorkflowNode, isPixverseGenerationKind } from "./domain/seedanceW
 import { suggestBatchPositions, suggestNodePosition } from "./domain/nodePlacement";
 import { planCanvasGroupRun } from "./domain/canvasGroupRun";
 import { instantiateCanvasGroupTemplate } from "./domain/canvasGroupToolbox";
+import { appendGenerationRun, updateGenerationRun } from "./domain/generationRunHistory";
 import { hasContinuousVideoSegmentCoverage, normalizeReplicationScopes, parseReplicationSections, replicationSectionSpecs, replicationScopeSectionSpecs, type ReplicationScopeKind } from "./domain/replicationSections";
 import { geminiPhotoReversePrompt, parseGeminiPhotoAnalysis } from "./domain/geminiPhotoAnalysis";
 import {
@@ -212,6 +214,10 @@ type CanvasGroupExecutionState = {
   currentNodeIds?: string[];
   failedNodeId?: string;
 };
+interface GenerationRunCapture {
+  record: GenerationRunRecord;
+  initialAttachmentIds: Set<string>;
+}
 interface ConnectionStart {
   nodeId: string;
   handleType: "source" | "target";
@@ -288,6 +294,78 @@ function roundPosition(position: FlowPosition): FlowPosition {
     x: Math.round(position.x),
     y: Math.round(position.y)
   };
+}
+
+function sanitizeRunParameter(value: unknown, depth = 0): unknown {
+  if (depth > 5 || value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean") return value;
+  if (Array.isArray(value)) return value.map((item) => sanitizeRunParameter(item, depth + 1));
+  if (!value || typeof value !== "object") return undefined;
+  return Object.fromEntries(Object.entries(value)
+    .filter(([key]) => !/(?:api.?key|token|secret|password|authorization)/i.test(key))
+    .map(([key, child]) => [key, sanitizeRunParameter(child, depth + 1)])
+    .filter(([, child]) => child !== undefined));
+}
+
+function generationRunTaskIds(data: ScatterNodeData): string[] {
+  const ids = new Set<string>();
+  const add = (value: unknown): void => {
+    if (typeof value === "string" && value.trim()) ids.add(value.trim());
+    else if (Array.isArray(value)) value.forEach(add);
+  };
+  add(data.pixverseTaskIds);
+  (data.pixverseTaskStatuses || []).forEach((status) => add(status.taskId));
+  add(data.viggleJobId);
+  add(data.viggleImageJobId);
+  add(data.viggleSwapDemoJobId);
+  add(data.viggleSwapDemo2JobId);
+  const latest = [
+    data.viggleRunHistory?.at(-1),
+    data.viggleImageRunHistory?.at(-1),
+    data.viggleSwapDemo2Record
+  ];
+  latest.forEach((run) => add(run?.jobId));
+  (data.viggleSwapDemoRecords || []).forEach((run) => add(run.jobId));
+  return [...ids];
+}
+
+function generationRunStatus(data: ScatterNodeData): string | undefined {
+  const kind = data.nodeKind;
+  if (!kind) return undefined;
+  if (kind === "generic-prompt") return data.genericPromptStatus;
+  if (kind === "model-call") return data.modelStatus;
+  if (kind === "replication-analysis" || kind === "replication-comparison") return data.replicationStatus;
+  if (kind === "depth-conversion") return data.depthStatus;
+  if (kind === "video-frame-extract") return data.videoFrameExtractionStatus;
+  if (kind === "audio-extract") return data.audioExtractionStatus;
+  if (kind === "video-processing") return data.videoProcessingStatus;
+  if (kind === "video-first-frame-replace") return data.videoFirstFrameReplaceStatus;
+  if (isPixverseGenerationKind(kind)) return data.pixverseStatus;
+  if (kind === "viggle-remake") return data.viggleStatus;
+  if (kind === "viggle-image-generation") return data.viggleImageStatus;
+  if (kind === "viggle-swap-demo") return data.viggleSwapDemoStatus;
+  if (kind === "viggle-swap-demo2") return data.viggleSwapDemo2Status;
+  if (kind === "multitrack-editor") return data.timelineStatus;
+  return undefined;
+}
+
+function generationRunError(data: ScatterNodeData): string | undefined {
+  const kind = data.nodeKind;
+  const error = kind === "generic-prompt" ? data.genericPromptError
+    : kind === "model-call" ? data.modelErrorDetail || data.modelError
+      : kind === "replication-analysis" || kind === "replication-comparison" ? data.replicationError
+        : kind === "depth-conversion" ? data.depthError
+          : kind === "video-frame-extract" ? data.videoFrameExtractionError
+            : kind === "audio-extract" ? data.audioExtractionError
+              : kind === "video-processing" ? data.videoProcessingError
+                : kind === "video-first-frame-replace" ? data.videoFirstFrameReplaceError
+                  : isPixverseGenerationKind(kind) ? data.pixverseError
+                    : kind === "viggle-remake" ? data.viggleError
+                      : kind === "viggle-image-generation" ? data.viggleImageError
+                        : kind === "viggle-swap-demo" ? data.viggleSwapDemoError
+                          : kind === "viggle-swap-demo2" ? data.viggleSwapDemo2Error
+                            : kind === "multitrack-editor" ? data.timelineError
+                              : undefined;
+  return typeof error === "string" ? error : undefined;
 }
 
 function stringArraysEqual(left: string[], right: string[]): boolean {
@@ -1314,6 +1392,7 @@ function App(): ReactElement {
   const settingsSnapshotRef = useRef<SettingsValues | null>(null);
   const settingsSaveRequestedRef = useRef(false);
   const assistantRunInFlightRef = useRef(false);
+  const runWithGenerationHistoryRef = useRef<(nodeId: string, operation: () => Promise<unknown>) => Promise<unknown>>((_, operation) => operation());
   const promptOutputRunInFlightRef = useRef(new Set<string>());
   const modelCallRunInFlightRef = useRef(new Set<string>());
   const generationRunInFlightRef = useRef(new Set<string>());
@@ -4910,7 +4989,24 @@ function App(): ReactElement {
         if (current.project?.path !== project.path) return;
         if (progress.runRecord && current.document?.canvasId === progress.runRecord.canvasId) {
           const reconciled = reconcilePixverseRunJournal(current.document, [progress.runRecord]);
-          current.replaceCanvasLive({ nodes: reconciled.nodes, edges: reconciled.edges });
+          const nodeWithRun = reconciled.nodes.find((item) => item.id === nodeId);
+          const activeRun = [...(nodeWithRun?.data.generationRunHistory || [])].reverse().find((run) => run.status === "running");
+          const taskProgress = progress.runRecord.taskStatuses
+            .map((task) => task.progress)
+            .filter((value): value is number => typeof value === "number");
+          const generationRunHistory = activeRun && nodeWithRun
+            ? updateGenerationRun(nodeWithRun.data.generationRunHistory, activeRun.runId, {
+              taskIds: progress.runRecord.taskIds,
+              progress: taskProgress.length ? taskProgress.reduce((sum, value) => sum + value, 0) / taskProgress.length : undefined,
+              progressLabel: progress.runRecord.phase || progress.phase
+            })
+            : nodeWithRun?.data.generationRunHistory;
+          current.replaceCanvasLive({
+            nodes: nodeWithRun && generationRunHistory
+              ? reconciled.nodes.map((item) => item.id === nodeId ? { ...item, data: { ...item.data, generationRunHistory } } : item)
+              : reconciled.nodes,
+            edges: reconciled.edges
+          });
           return;
         }
         updateNodeData(nodeId, {
@@ -6200,7 +6296,7 @@ function App(): ReactElement {
       ];
       commitCanvasChange({ nodes: normalizeReferenceNodes(nextNodes, nextEdges), edges: nextEdges });
       setStatus(t("workflow.generationRetryRestored"));
-      await runViggleImageGeneration(generationNode.id);
+      await runWithGenerationHistoryRef.current(generationNode.id, () => runViggleImageGeneration(generationNode.id));
       return;
     }
     if (!promptSource) {
@@ -6259,8 +6355,8 @@ function App(): ReactElement {
     ];
     commitCanvasChange({ nodes: normalizeReferenceNodes(nextNodes, nextEdges), edges: nextEdges });
     setStatus(t("workflow.generationRetryRestored"));
-    if (snapshot.provider === "pixverse-cli") await runPixverseGeneration(generationNode.id);
-    else await runViggleRemake(generationNode.id);
+    if (snapshot.provider === "pixverse-cli") await runWithGenerationHistoryRef.current(generationNode.id, () => runPixverseGeneration(generationNode.id));
+    else await runWithGenerationHistoryRef.current(generationNode.id, () => runViggleRemake(generationNode.id));
   }, [commitCanvasChange, normalizeReferenceNodes, project, runPixverseGeneration, runViggleImageGeneration, runViggleRemake, setStatus, t]);
 
   const duplicateNode = useCallback(
@@ -6824,6 +6920,196 @@ function App(): ReactElement {
     setStatus(t("canvas.ungrouped"));
   }, [commitCanvasChange, groups, selectedCanvasNodes, selectedGroupIds, setStatus, t]);
 
+  const beginGenerationRun = useCallback((nodeId: string): GenerationRunCapture | null => {
+    const current = useScatterStore.getState();
+    const node = current.nodes.find((item) => item.id === nodeId);
+    if (!node) return null;
+    const outputNodeIds = new Set([
+      nodeId,
+      ...current.edges.filter((edge) => edge.source === nodeId).map((edge) => edge.target)
+    ]);
+    const initialAttachmentIds = new Set(current.nodes
+      .filter((item) => outputNodeIds.has(item.id))
+      .flatMap((item) => (item.data.attachments || []).map((attachment) => attachment.id)));
+    const priorHistory = node.data.generationRunHistory || [];
+    const connectedPrompt = current.edges
+      .filter((edge) => edge.target === nodeId)
+      .map((edge) => current.nodes.find((item) => item.id === edge.source))
+      .filter((source): source is ScatterNode => Boolean(source))
+      .map((source) => source.data.modelOutputText?.trim()
+        || source.data.genericPromptText?.trim()
+        || source.data.replicationOutputText?.trim()
+        || (source.data.nodeKind === "task" ? source.data.body?.trim() : ""))
+      .find(Boolean);
+    const snapshot = node.data.generationSnapshot || node.data.pixverseRecoverySnapshot
+      || node.data.viggleRunHistory?.at(-1)?.generationSnapshot
+      || node.data.viggleImageRunHistory?.at(-1)?.generationSnapshot;
+    const prompt = snapshot?.prompt?.trim()
+      || node.data.viggleSwapDemo2Prompt?.trim()
+      || node.data.viggleSwapDemoAnimatePrompt?.trim()
+      || node.data.vigglePrompt?.trim()
+      || node.data.viggleImagePrompt?.trim()
+      || connectedPrompt
+      || node.data.genericPromptText?.trim()
+      || (node.data.nodeKind === "task" ? node.data.body?.trim() : "")
+      || undefined;
+    const model = node.data.pixverseModel
+      || snapshot?.model
+      || node.data.modelName
+      || (node.data.nodeKind === "viggle-remake" ? "Viggle Remake" : undefined)
+      || (node.data.nodeKind?.startsWith("viggle-") ? "Viggle" : undefined);
+    const parameterKeys = [
+      "effort", "planMode", "modelProvider", "modelEffort", "pixverseMode", "pixverseVideoMethod", "pixverseSettings",
+      "viggleEnhanceMode", "viggleWatermark", "viggleImageAspectRatio", "viggleImageResolution",
+      "viggleSwapDemoEnhanceMode", "viggleSwapDemoWatermark", "viggleSwapDemoFrameWidth", "viggleSwapDemoFrameHeight",
+      "viggleSwapDemo2EnhanceMode", "viggleSwapDemo2Watermark", "depthProcessingMode", "depthModel", "depthResolution",
+      "temporalSmoothing", "invertDepth", "videoProcessingOutputVideo", "videoProcessingOutputCover",
+      "videoProcessingCompressCover", "videoProcessingWidth", "videoProcessingHeight", "videoProcessingQuality",
+      "videoFirstFrameReplaceAtSeconds", "videoFirstFrameReplaceEndFrame", "videoAudioEnabled", "timelineComposition"
+    ];
+    const parameters: Record<string, unknown> = {};
+    for (const key of parameterKeys) {
+      const value = node.data[key];
+      if (value !== undefined) parameters[key] = sanitizeRunParameter(value);
+    }
+    if (snapshot?.parameters) parameters.submitted = sanitizeRunParameter(snapshot.parameters);
+    const startedAt = new Date().toISOString();
+    const record: GenerationRunRecord = {
+      runId: nanoid(),
+      nodeId,
+      nodeKind: node.data.nodeKind || "task",
+      nodeTitle: node.data.title || node.data.nodeKind || t("drawer.unnamedTask"),
+      runNumber: Math.max(0, ...priorHistory.map((run) => run.runNumber)) + 1,
+      status: "running",
+      startedAt,
+      ...(prompt ? { prompt } : {}),
+      ...(model ? { model } : {}),
+      parameters,
+      taskIds: node.data.pixverseRecoveryMode && node.data.pixverseTaskIds?.length ? generationRunTaskIds(node.data) : [],
+      outputs: []
+    };
+    current.updateNodeDataLive(nodeId, { generationRunHistory: appendGenerationRun(priorHistory, record) });
+    return { record, initialAttachmentIds };
+  }, [t]);
+
+  const finishGenerationRun = useCallback((
+    capture: GenerationRunCapture,
+    status: GenerationRunRecord["status"],
+    error?: string
+  ): void => {
+    const current = useScatterStore.getState();
+    const source = current.nodes.find((node) => node.id === capture.record.nodeId);
+    if (!source) return;
+    const outputNodeIds = new Set([
+      source.id,
+      ...current.edges.filter((edge) => edge.source === source.id).map((edge) => edge.target)
+    ]);
+    const outputs = current.nodes
+      .filter((node) => outputNodeIds.has(node.id))
+      .flatMap((node) => (node.data.attachments || [])
+        .filter((attachment) => !capture.initialAttachmentIds.has(attachment.id))
+        .map((attachment, index) => ({ outputNodeId: node.id, index, attachment: { ...attachment } })));
+    const currentRun = source.data.generationRunHistory?.find((run) => run.runId === capture.record.runId);
+    const taskIds = [...new Set([...(currentRun?.taskIds || capture.record.taskIds), ...generationRunTaskIds(source.data)])];
+    const outputText = [
+      source.data.modelOutputText,
+      source.data.genericPromptText,
+      source.data.replicationOutputText,
+      ...current.nodes.filter((node) => outputNodeIds.has(node.id) && node.data.nodeKind === "text-output").map((node) => node.data.body)
+    ].filter((text): text is string => typeof text === "string" && Boolean(text.trim())).join("\n\n") || undefined;
+    const failure = error || generationRunError(source.data);
+    const patch: Partial<GenerationRunRecord> = {
+      status,
+      taskIds,
+      outputs,
+      outputText,
+      ...(status === "running" ? {} : { completedAt: new Date().toISOString() }),
+      ...(failure ? { error: failure } : {})
+    };
+    current.updateNodeDataLive(source.id, {
+      generationRunHistory: updateGenerationRun(source.data.generationRunHistory, capture.record.runId, patch)
+    });
+  }, []);
+
+  const runWithGenerationHistory = useCallback(async <T,>(nodeId: string, operation: () => Promise<T>): Promise<T> => {
+    const capture = beginGenerationRun(nodeId);
+    try {
+      const result = await operation();
+      const latest = useScatterStore.getState().nodes.find((node) => node.id === nodeId);
+      const underlyingStatus = latest ? generationRunStatus(latest.data) : undefined;
+      const resultObject = result && typeof result === "object" ? result as { ok?: unknown } : undefined;
+      const cancelled = /cancel/i.test(underlyingStatus || "");
+      const failed = result === false || resultObject?.ok === false || underlyingStatus === "error" || underlyingStatus === "failed";
+      if (capture) finishGenerationRun(capture, cancelled ? "cancelled" : failed ? "failed" : underlyingStatus === "running" || underlyingStatus === "generating" || underlyingStatus === "exporting" ? "running" : "completed");
+      return result;
+    } catch (error) {
+      if (capture) finishGenerationRun(capture, "failed", error instanceof Error ? error.message : String(error));
+      throw error;
+    }
+  }, [beginGenerationRun, finishGenerationRun]);
+  runWithGenerationHistoryRef.current = runWithGenerationHistory;
+
+  useEffect(() => {
+    const current = useScatterStore.getState();
+    for (const node of current.nodes) {
+      const run = [...(node.data.generationRunHistory || [])].reverse().find((item) => item.status === "running");
+      if (!run) continue;
+      const rawStatus = generationRunStatus(node.data)?.toLowerCase();
+      const terminalStatus: GenerationRunRecord["status"] | undefined = rawStatus && /cancel|stop/.test(rawStatus) ? "cancelled"
+        : rawStatus && /error|fail/.test(rawStatus) ? "failed"
+          : rawStatus && /complete|ready|success/.test(rawStatus) ? "completed"
+            : undefined;
+      const taskIds = generationRunTaskIds(node.data);
+      const progressValues = node.data.nodeKind && isPixverseGenerationKind(node.data.nodeKind)
+        ? (node.data.pixverseTaskStatuses || []).map((task) => task.progress).filter((value): value is number => typeof value === "number")
+        : [
+          node.data.viggleProgressPercent,
+          node.data.viggleImageProgressPercent,
+          node.data.viggleSwapDemoPercent,
+          node.data.viggleSwapDemo2Percent,
+          node.data.timelineProgress,
+          node.data.depthProgress
+        ].filter((value): value is number => typeof value === "number");
+      const progress = progressValues.length
+        ? progressValues.reduce((sum, value) => sum + value, 0) / progressValues.length
+        : node.data.nodeKind && isPixverseGenerationKind(node.data.nodeKind) && node.data.pixverseTotalCount
+          ? ((node.data.pixverseCompletedCount || 0) / node.data.pixverseTotalCount) * 100
+          : undefined;
+      const progressLabel = node.data.pixverseProgress
+        || node.data.viggleProgressPhase
+        || node.data.viggleImageProgressPhase
+        || node.data.viggleSwapDemoPhase
+        || node.data.viggleSwapDemo2Phase
+        || node.data.depthStatus
+        || node.data.timelineStatus
+        || node.data.viggleServiceStatus
+        || node.data.viggleImageServiceStatus;
+      const queuePosition = node.data.viggleQueuePosition ?? node.data.viggleImageQueuePosition;
+      const estimatedWaitSeconds = node.data.viggleEstimatedWaitSeconds ?? node.data.viggleImageEstimatedWaitSeconds;
+      const nextStatus = terminalStatus || run.status;
+      if (JSON.stringify(run.taskIds) === JSON.stringify(taskIds)
+        && run.progress === progress
+        && run.progressLabel === progressLabel
+        && run.queuePosition === queuePosition
+        && run.estimatedWaitSeconds === estimatedWaitSeconds
+        && run.status === nextStatus) continue;
+      current.updateNodeDataLive(node.id, {
+        generationRunHistory: updateGenerationRun(node.data.generationRunHistory, run.runId, {
+          status: nextStatus,
+          taskIds,
+          progress,
+          progressLabel,
+          queuePosition,
+          estimatedWaitSeconds,
+          ...(nextStatus === "running" ? {} : {
+            completedAt: new Date().toISOString(),
+            ...(nextStatus === "failed" ? { error: generationRunError(node.data) || run.error } : {})
+          })
+        })
+      });
+    }
+  }, [nodes]);
+
   const runGroupAssistantBatch = useCallback(async (nodeIds: string[], groupName: string): Promise<boolean> => {
     const current = useScatterStore.getState();
     const activeProject = current.project;
@@ -6833,17 +7119,23 @@ function App(): ReactElement {
     const documents = taskNodes.map((node) => buildMarkdown(current.nodes, current.edges, node.id, "flow", activeProject.canvasName || activeProject.name, activeProject.path, language));
     const markdown = documents.map((result, index) => `## ${taskNodes[index].data.title || t("drawer.unnamedTask")}\n\n${result.markdown}`).join("\n\n---\n\n");
     const imagePaths = [...new Set(documents.flatMap((result) => result.imagePaths))];
+    const runCaptures = taskNodes.map((node) => beginGenerationRun(node.id)).filter((capture): capture is GenerationRunCapture => Boolean(capture));
     if (isWindows) {
       try {
         await navigator.clipboard.writeText(markdown);
+        runCaptures.forEach((capture) => finishGenerationRun(capture, "completed"));
         setStatus(t("status.manualRunnerCopied"));
         return true;
       } catch {
+        runCaptures.forEach((capture) => finishGenerationRun(capture, "failed"));
         setStatus(t("status.manualRunnerCopyFailed"));
         return false;
       }
     }
-    if (!(await ensureAccessibilityPermission())) return false;
+    if (!(await ensureAccessibilityPermission())) {
+      runCaptures.forEach((capture) => finishGenerationRun(capture, "cancelled"));
+      return false;
+    }
     assistantRunInFlightRef.current = true;
     setRunningNodeId(taskNodes[0].id);
     setStatus(t("status.sendingAssistant"));
@@ -6857,41 +7149,48 @@ function App(): ReactElement {
         effort: taskNodes[0].data.effort || "xhigh",
         planMode: documents.some((document) => document.planMode)
       });
+      runCaptures.forEach((capture) => finishGenerationRun(capture, "completed"));
       for (const node of taskNodes) markNodeRun(node.id, "flow");
       if (result.provider === "codex") await refreshAchievements({ notify: true });
       setStatus(t("status.sentAssistant"));
       return true;
     } catch (error) {
+      const message = error instanceof Error ? error.message : t("status.sendAssistantFailed");
+      runCaptures.forEach((capture) => finishGenerationRun(capture, "failed", message));
       setStatus(error instanceof Error ? error.message : t("status.sendAssistantFailed"));
       return false;
     } finally {
       setRunningNodeId(null);
       assistantRunInFlightRef.current = false;
     }
-  }, [assistantProvider, ensureAccessibilityPermission, isWindows, language, markNodeRun, refreshAchievements, setRunningNodeId, setStatus, t]);
+  }, [assistantProvider, beginGenerationRun, ensureAccessibilityPermission, finishGenerationRun, isWindows, language, markNodeRun, refreshAchievements, setRunningNodeId, setStatus, t]);
 
   const runGroupNode = useCallback(async (nodeId: string): Promise<boolean> => {
     const node = useScatterStore.getState().nodes.find((item) => item.id === nodeId);
     if (!node) return false;
     const kind = node.data.nodeKind;
-    if (!kind || kind === "task") return await runNode(nodeId, "flow");
-    if (kind === "generic-prompt") await runPromptNode(nodeId);
-    else if (kind === "model-call") await runModelCallNode(nodeId);
-    else if (kind === "replication-analysis" || kind === "replication-comparison") await runReplicationNode(nodeId);
-    else if (kind === "depth-conversion") await runDepthConversion(nodeId);
-    else if (kind === "video-frame-extract") await runVideoFrameExtraction(nodeId);
-    else if (kind === "audio-extract") await runAudioExtraction(nodeId);
-    else if (kind === "video-processing") await runVideoProcessing(nodeId);
-    else if (kind === "video-first-frame-replace") await runVideoFirstFrameReplace(nodeId);
-    else if (isPixverseGenerationKind(kind)) await runPixverseGeneration(nodeId);
-    else if (kind === "viggle-remake") await runViggleRemake(nodeId);
-    else if (kind === "viggle-image-generation") await runViggleImageGeneration(nodeId);
-    else if (kind === "viggle-swap-demo") await runViggleSwapDemo(nodeId);
-    else if (kind === "viggle-swap-demo2") await runViggleSwapDemo2(nodeId);
-    else if (kind === "seedance-generation") {
+    if (kind === "seedance-generation") {
       setStatus(t("workflow.seedanceIntegrationPending"));
       return false;
-    } else return true;
+    }
+    const run: (() => Promise<unknown>) | null = !kind || kind === "task" ? () => runNode(nodeId, "flow")
+      : kind === "generic-prompt" ? () => runPromptNode(nodeId)
+        : kind === "model-call" ? () => runModelCallNode(nodeId)
+          : kind === "replication-analysis" || kind === "replication-comparison" ? () => runReplicationNode(nodeId)
+            : kind === "depth-conversion" ? () => runDepthConversion(nodeId)
+              : kind === "video-frame-extract" ? () => runVideoFrameExtraction(nodeId)
+                : kind === "audio-extract" ? () => runAudioExtraction(nodeId)
+                  : kind === "video-processing" ? () => runVideoProcessing(nodeId)
+                    : kind === "video-first-frame-replace" ? () => runVideoFirstFrameReplace(nodeId)
+                      : isPixverseGenerationKind(kind) ? () => runPixverseGeneration(nodeId)
+                        : kind === "viggle-remake" ? () => runViggleRemake(nodeId)
+                          : kind === "viggle-image-generation" ? () => runViggleImageGeneration(nodeId)
+                            : kind === "viggle-swap-demo" ? () => runViggleSwapDemo(nodeId)
+                              : kind === "viggle-swap-demo2" ? () => runViggleSwapDemo2(nodeId)
+                                : null;
+    if (!run) return true;
+    const result = await runWithGenerationHistory(nodeId, run);
+    if (result === false) return false;
 
     const latest = useScatterStore.getState().nodes.find((item) => item.id === nodeId);
     if (!latest) return false;
@@ -6910,7 +7209,7 @@ function App(): ReactElement {
       latest.data.videoProcessingStatus,
       latest.data.videoFirstFrameReplaceStatus
     ].some((status) => status === "error");
-  }, [runAudioExtraction, runDepthConversion, runModelCallNode, runNode, runPixverseGeneration, runPromptNode, runReplicationNode, runVideoFirstFrameReplace, runVideoFrameExtraction, runVideoProcessing, runViggleImageGeneration, runViggleRemake, runViggleSwapDemo, runViggleSwapDemo2, setStatus, t]);
+  }, [runAudioExtraction, runDepthConversion, runModelCallNode, runNode, runPixverseGeneration, runPromptNode, runReplicationNode, runVideoFirstFrameReplace, runVideoFrameExtraction, runVideoProcessing, runViggleImageGeneration, runViggleRemake, runViggleSwapDemo, runViggleSwapDemo2, runWithGenerationHistory, setStatus, t]);
 
   const runCanvasGroup = useCallback(async (groupId: string): Promise<void> => {
     if (useScatterStore.getState().document?.executionMode === "preview-only") {
@@ -7499,21 +7798,21 @@ function App(): ReactElement {
       createMediaInputForFirstFrameReplace,
       duplicateNode,
       deleteNode,
-      runNode,
-      runPromptNode,
-      runModelCallNode,
-      runReplicationNode,
-      runDepthConversion,
-      runVideoFrameExtraction,
-      runAudioExtraction,
-      runVideoProcessing,
-      runVideoFirstFrameReplace,
-      runPixverseGeneration,
-      runViggleRemake,
-      runViggleImageGeneration,
+      runNode: (nodeId, mode, promptOutputPath) => runWithGenerationHistory(nodeId, () => runNode(nodeId, mode, promptOutputPath)),
+      runPromptNode: (nodeId) => runWithGenerationHistory(nodeId, () => runPromptNode(nodeId)),
+      runModelCallNode: (nodeId) => runWithGenerationHistory(nodeId, () => runModelCallNode(nodeId)),
+      runReplicationNode: (nodeId) => runWithGenerationHistory(nodeId, () => runReplicationNode(nodeId)),
+      runDepthConversion: (nodeId) => runWithGenerationHistory(nodeId, () => runDepthConversion(nodeId)),
+      runVideoFrameExtraction: (nodeId) => runWithGenerationHistory(nodeId, () => runVideoFrameExtraction(nodeId)),
+      runAudioExtraction: (nodeId) => runWithGenerationHistory(nodeId, () => runAudioExtraction(nodeId)),
+      runVideoProcessing: (nodeId) => runWithGenerationHistory(nodeId, () => runVideoProcessing(nodeId)),
+      runVideoFirstFrameReplace: (nodeId) => runWithGenerationHistory(nodeId, () => runVideoFirstFrameReplace(nodeId)),
+      runPixverseGeneration: (nodeId) => runWithGenerationHistory(nodeId, () => runPixverseGeneration(nodeId)),
+      runViggleRemake: (nodeId) => runWithGenerationHistory(nodeId, () => runViggleRemake(nodeId)),
+      runViggleImageGeneration: (nodeId) => runWithGenerationHistory(nodeId, () => runViggleImageGeneration(nodeId)),
       stopViggleImageGeneration,
-      runViggleSwapDemo,
-      runViggleSwapDemo2,
+      runViggleSwapDemo: (nodeId) => runWithGenerationHistory(nodeId, () => runViggleSwapDemo(nodeId)),
+      runViggleSwapDemo2: (nodeId) => runWithGenerationHistory(nodeId, () => runViggleSwapDemo2(nodeId)),
       stopViggleSwapDemo,
       restoreAndRetryGeneration,
       openNodeDetail: (nodeId: string) => { setSelectedNodeId(nodeId); setDrawer("node"); },
@@ -7526,7 +7825,7 @@ function App(): ReactElement {
       reorderReferences,
       unlinkReference
     });
-  }, [addFilesToNode, addViggleMaterialsForNode, beginHistoryTransaction, chooseFilesForNode, chooseViggleMaterialsForNode, commitHistoryTransaction, createConnectedNode, createMediaInputForFirstFrameReplace, createVideoInputForFrameExtraction, createVideoInputForVideoProcessing, deleteNode, duplicateNode, moveReference, openMediaPickerForNode, reorderReferences, removeAttachment, replaceFilesForNode, restoreAndRetryGeneration, runDepthConversion, runVideoFrameExtraction, runAudioExtraction, runVideoProcessing, runVideoFirstFrameReplace, runNode, runPromptNode, runModelCallNode, runReplicationNode, runPixverseGeneration, runViggleRemake, runViggleImageGeneration, stopViggleImageGeneration, runViggleSwapDemo, runViggleSwapDemo2, stopViggleSwapDemo, setDrawer, setSelectedNodeId, setVideoAudioEnabled, unlinkReference, updateNodeData, updateReferenceAlias, updateReferencePurpose, updateReferenceRole, updateReplicationScope]);
+  }, [addFilesToNode, addViggleMaterialsForNode, beginHistoryTransaction, chooseFilesForNode, chooseViggleMaterialsForNode, commitHistoryTransaction, createConnectedNode, createMediaInputForFirstFrameReplace, createVideoInputForFrameExtraction, createVideoInputForVideoProcessing, deleteNode, duplicateNode, moveReference, openMediaPickerForNode, reorderReferences, removeAttachment, replaceFilesForNode, restoreAndRetryGeneration, runDepthConversion, runVideoFrameExtraction, runAudioExtraction, runVideoProcessing, runVideoFirstFrameReplace, runNode, runPromptNode, runModelCallNode, runReplicationNode, runPixverseGeneration, runViggleRemake, runViggleImageGeneration, runWithGenerationHistory, stopViggleImageGeneration, runViggleSwapDemo, runViggleSwapDemo2, stopViggleSwapDemo, setDrawer, setSelectedNodeId, setVideoAudioEnabled, unlinkReference, updateNodeData, updateReferenceAlias, updateReferencePurpose, updateReferenceRole, updateReplicationScope]);
 
   const onNodesChange = useCallback(
     (changes: NodeChange<ScatterNode>[]) => {
@@ -8619,65 +8918,15 @@ function App(): ReactElement {
   const runActiveNode = useCallback(() => {
     if (!isCanvasView) return;
     if (!selectedNode) return;
-    if (selectedNode.data.nodeKind === "depth-conversion") {
-      void runDepthConversion(selectedNode.id);
-      return;
-    }
-    if (selectedNode.data.nodeKind === "video-frame-extract") {
-      void runVideoFrameExtraction(selectedNode.id);
-      return;
-    }
-    if (selectedNode.data.nodeKind === "audio-extract") {
-      void runAudioExtraction(selectedNode.id);
-      return;
-    }
-    if (selectedNode.data.nodeKind === "video-processing") {
-      void runVideoProcessing(selectedNode.id);
-      return;
-    }
-    if (selectedNode.data.nodeKind === "video-first-frame-replace") {
-      void runVideoFirstFrameReplace(selectedNode.id);
-      return;
-    }
-    if (isPixverseGenerationKind(selectedNode.data.nodeKind)) {
-      void runPixverseGeneration(selectedNode.id);
-      return;
-    }
-    if (selectedNode.data.nodeKind === "viggle-remake") {
-      void runViggleRemake(selectedNode.id);
-      return;
-    }
-    if (selectedNode.data.nodeKind === "viggle-image-generation") {
-      void runViggleImageGeneration(selectedNode.id);
-      return;
-    }
-    if (selectedNode.data.nodeKind === "viggle-swap-demo") {
-      void runViggleSwapDemo(selectedNode.id);
-      return;
-    }
-    if (selectedNode.data.nodeKind === "viggle-swap-demo2") {
-      void runViggleSwapDemo2(selectedNode.id);
-      return;
-    }
-    if (selectedNode.data.nodeKind === "generic-prompt") {
-      void runPromptNode(selectedNode.id);
-      return;
-    }
-    if (selectedNode.data.nodeKind === "model-call") {
-      void runModelCallNode(selectedNode.id);
-      return;
-    }
-    if (selectedNode.data.nodeKind === "replication-analysis" || selectedNode.data.nodeKind === "replication-comparison") {
-      void runReplicationNode(selectedNode.id);
-      return;
-    }
     if (selectedNode.data.nodeKind === "seedance-generation") {
       setStatus(t("workflow.seedanceIntegrationPending"));
       return;
     }
-    setTaskRunModeOverride({ nodeId: selectedNode.id, mode: "flow" });
-    void runNode(selectedNode.id, "flow");
-  }, [isCanvasView, runDepthConversion, runVideoFrameExtraction, runAudioExtraction, runVideoProcessing, runVideoFirstFrameReplace, runNode, runPixverseGeneration, runViggleRemake, runViggleImageGeneration, runViggleSwapDemo, runViggleSwapDemo2, runPromptNode, runModelCallNode, runReplicationNode, selectedNode, setStatus, t]);
+    if (!selectedNode.data.nodeKind || selectedNode.data.nodeKind === "task") {
+      setTaskRunModeOverride({ nodeId: selectedNode.id, mode: "flow" });
+    }
+    void runGroupNode(selectedNode.id);
+  }, [isCanvasView, runGroupNode, selectedNode, setStatus, setTaskRunModeOverride, t]);
 
   useEffect(() => {
     if (selectedNodeId && isCanvasView) setDrawer("node");
@@ -8975,6 +9224,29 @@ function App(): ReactElement {
     undo,
     ungroupSelection
   ]);
+
+  const generationRuns = useMemo(() => nodes
+    .flatMap((node) => node.data.generationRunHistory || [])
+    .sort((left, right) => Date.parse(right.startedAt) - Date.parse(left.startedAt)), [nodes]);
+  const existingOutputNodeIds = useMemo(() => nodes.map((node) => node.id), [nodes]);
+  const existingOutputAttachmentIds = useMemo(() => nodes.flatMap((node) => node.data.attachments.map((attachment) => attachment.id)), [nodes]);
+  const selectGenerationRunOutput = useCallback((nodeId: string): void => {
+    const current = useScatterStore.getState();
+    const target = current.nodes.find((node) => node.id === nodeId);
+    if (!target) return;
+    handleHistoryOpenChange(false);
+    setSelectedGroupIds([]);
+    setSelectedEdgeIds([]);
+    setSelectedNodeId(nodeId);
+    replaceCanvasLive({ nodes: current.nodes.map((node) => ({ ...node, selected: node.id === nodeId })) });
+    const bounds = nodeBounds(target);
+    window.requestAnimationFrame(() => {
+      void flowInstanceRef.current?.setCenter(target.position.x + bounds.width / 2, target.position.y + bounds.height / 2, {
+        duration: 240,
+        zoom: canvasViewportRef.current.zoom
+      });
+    });
+  }, [handleHistoryOpenChange, nodeBounds, replaceCanvasLive, setSelectedEdgeIds, setSelectedGroupIds, setSelectedNodeId]);
 
   const focusCanvasNode = useCallback(
     (nodeId: string, mode: RunMode) => {
@@ -9728,11 +10000,15 @@ function App(): ReactElement {
         projectPath={project?.path ?? null}
         canvasId={project?.canvasId}
         refreshKey={historyRefreshKey}
+        generationRuns={generationRuns}
+        existingOutputNodeIds={existingOutputNodeIds}
+        existingOutputAttachmentIds={existingOutputAttachmentIds}
         previewingVersionId={historyPreview?.id ?? null}
         onOpenChange={handleHistoryOpenChange}
         onPreview={previewHistoryVersionById}
         onRestore={restoreHistoryVersionById}
         onCreateVersion={createNamedHistoryVersion}
+        onSelectOutput={selectGenerationRunOutput}
       />
       <CanvasGroupToolboxDialog
         open={groupToolboxOpen}

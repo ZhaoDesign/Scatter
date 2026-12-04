@@ -72,6 +72,7 @@ interface ScatterState {
   undo: () => void;
   redo: () => void;
   updateNodeData: (nodeId: string, patch: Partial<ScatterNode["data"]>) => void;
+  updateNodeDataLive: (nodeId: string, patch: Partial<ScatterNode["data"]>) => void;
   appendAttachments: (nodeId: string, attachments: Attachment[]) => void;
   removeAttachment: (nodeId: string, attachmentId: string) => void;
   setSelectedNodeId: (nodeId: string | null) => void;
@@ -154,6 +155,11 @@ function restoreSnapshotNodes(snapshot: CanvasSnapshot, currentNodes: ScatterNod
       .filter((node) => Boolean(node.data.lastRunAt))
       .map((node) => [node.id, node.data.lastRunAt])
   );
+  const generationHistoryByNodeId = new Map(
+    currentNodes
+      .filter((node) => Boolean(node.data.generationRunHistory?.length))
+      .map((node) => [node.id, node.data.generationRunHistory])
+  );
 
   return snapshot.nodes.map((node) => {
     const restoredNode = cloneNodeForHistory(node);
@@ -164,7 +170,8 @@ function restoreSnapshotNodes(snapshot: CanvasSnapshot, currentNodes: ScatterNod
       selected: selectedNodeId === node.id,
       data: {
         ...restoredNode.data,
-        ...(lastRunAt ? { lastRunAt } : {})
+        ...(lastRunAt ? { lastRunAt } : {}),
+        ...(generationHistoryByNodeId.has(node.id) ? { generationRunHistory: generationHistoryByNodeId.get(node.id) } : {})
       }
     };
   });
@@ -428,6 +435,14 @@ export const useScatterStore = create<ScatterState>((set, get) => {
               }
             : node
         )
+      });
+    },
+    updateNodeDataLive: (nodeId, patch) => {
+      const state = get();
+      state.replaceCanvasLive({
+        nodes: state.nodes.map((node) => node.id === nodeId
+          ? { ...node, data: { ...node.data, ...patch } }
+          : node)
       });
     },
     appendAttachments: (nodeId, attachments) => {
