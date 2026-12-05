@@ -526,7 +526,7 @@ function GenerationOutputTray({ runs, outputNodes, currentNodeId, currentAttachm
   );
 }
 
-export function NodeShell({ id, data, selected, children, icon = "tasks", status, onRun, runDisabled = false, runLabel, onOpenModelDirectory, displayTitle, titleSubtitle, isRunning = false, hideDefaultInput = false, mediaActions, rootStyle, resizer }: Props & { children: ReactNode; icon?: string; status?: string; onRun?: () => void; runDisabled?: boolean; runLabel?: string; onOpenModelDirectory?: () => void | Promise<void>; displayTitle?: string; titleSubtitle?: string; isRunning?: boolean; hideDefaultInput?: boolean; mediaActions?: MediaNodeMenuActions; rootStyle?: CSSProperties; resizer?: ReactNode }): ReactElement {
+export function NodeShell({ id, data, selected, children, icon = "tasks", status, onRun, runDisabled = false, runLabel, onOpenModelDirectory, displayTitle, titleSubtitle, isRunning = false, hideDefaultInput = false, mediaActions, rootStyle, resizer, onRootMouseEnter, onRootMouseLeave, onRootClick, floatingContent }: Props & { children: ReactNode; icon?: string; status?: string; onRun?: () => void; runDisabled?: boolean; runLabel?: string; onOpenModelDirectory?: () => void | Promise<void>; displayTitle?: string; titleSubtitle?: string; isRunning?: boolean; hideDefaultInput?: boolean; mediaActions?: MediaNodeMenuActions; rootStyle?: CSSProperties; resizer?: ReactNode; onRootMouseEnter?: () => void; onRootMouseLeave?: () => void; onRootClick?: (event: ReactMouseEvent<HTMLDivElement>) => void; floatingContent?: ReactNode }): ReactElement {
   const { t } = useI18n();
   const kind = data.nodeKind || "task";
   const outputNodes = useConnectedTargetNodes(data.generationRunHistory?.length ? id : "");
@@ -600,7 +600,7 @@ export function NodeShell({ id, data, selected, children, icon = "tasks", status
     taskNodeActions?.createConnectedNode(id, side, targetHandleId);
   };
   return (
-    <div className={`task-node workflow-node workflow-node-${data.nodeKind || "task"} ${data.replicationMode === "photo" ? "is-replication-photo" : ""} ${selected ? "is-selected" : ""} ${nodeIsRunning ? "is-running" : ""}`} data-node-id={id} style={rootStyle}>
+    <div className={`task-node workflow-node workflow-node-${data.nodeKind || "task"} ${data.replicationMode === "photo" ? "is-replication-photo" : ""} ${selected ? "is-selected" : ""} ${nodeIsRunning ? "is-running" : ""}`} data-node-id={id} style={rootStyle} onMouseEnter={onRootMouseEnter} onMouseLeave={onRootMouseLeave} onClick={onRootClick}>
       {resizer}
       {!hideDefaultInput ? (
         <Handle type="target" position={Position.Left} className="node-handle" isConnectableStart={!hasParent} isConnectableEnd={!hasParent || acceptsMultipleInputs}>
@@ -650,6 +650,7 @@ export function NodeShell({ id, data, selected, children, icon = "tasks", status
         {children}
         {data.generationRunHistory?.length ? <GenerationOutputTray runs={data.generationRunHistory} outputNodes={outputNodes} currentNodeId={id} currentAttachments={data.attachments} /> : null}
       </div>
+      {floatingContent}
       <Handle type="source" position={Position.Right} className="node-handle">
         {hasChild || nodeIsRunning ? <span className="node-edge-cap" aria-hidden="true" /> : null}
         <button className="node-connect-button" type="button" aria-label={t("task.connectRight")} onMouseDown={handleConnectButtonMouseDown("right")} onClick={handleConnectButtonClick("right")}><Icon name="plus-lg" size={16} /></button>

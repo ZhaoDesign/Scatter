@@ -13305,9 +13305,13 @@ button.results-card:focus-visible {
 
 /* 小云雀式生成节点（image-generation / video-generation / audio-generation / text-note） */
 .workflow-node-image-generation,
-.workflow-node-video-generation,
 .workflow-node-audio-generation {
   width: 300px;
+}
+
+/* 视频节点按 Figma 5014-5314：416px 宽 */
+.workflow-node-video-generation {
+  width: 416px;
 }
 
 .workflow-node-text-note {
@@ -13496,6 +13500,597 @@ button.results-card:focus-visible {
   margin: 0;
   color: var(--color-text-subtle);
   font-size: 12px;
+}
+
+/* 视频节点卡片（Figma 5014-5314/5268）：圆角 36px；正常态底 #f3f3f3、0.5px 白边，
+   悬浮/选中态底 #fafafa、0.5px #b7b7b7 边；内边距 34px 18px */
+.xyq-gen-card.is-video {
+  padding: 34px 18px;
+  border: 0.5px solid #fff;
+  border-radius: 36px;
+  background: #f3f3f3;
+}
+
+.workflow-node-video-generation:hover .xyq-gen-card.is-video,
+.workflow-node-video-generation.is-selected .xyq-gen-card.is-video {
+  border-color: #b7b7b7;
+  background: #fafafa;
+}
+
+.xyq-gen-play-button {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  justify-self: center;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+/* 播放按钮本体为内联 SVG 的 #e6e6e6 圆角方块（三角镂空透出卡片底色） */
+.xyq-gen-play-button svg {
+  display: block;
+  width: 40px;
+  height: 40px;
+}
+
+.workflow-node-video-generation .xyq-gen-empty {
+  place-items: stretch;
+  justify-items: stretch;
+  min-height: 0;
+  padding: 0;
+}
+
+/* 上传/资源库（Figma 5014-5314）：无边框纯文字行，12px Medium #333，图标 12px，行内 gap 4px，两项 gap 28px */
+.workflow-node-video-generation .xyq-gen-empty-actions {
+  justify-content: center;
+  gap: 28px;
+}
+
+.workflow-node-video-generation .xyq-gen-empty-button {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: #333;
+  font-size: 12px;
+  font-weight: 500;
+  gap: 4px;
+}
+
+/* “尝试：”11px #c1c1c1，三行 11px #b7b7b7，图标 12px，行 gap 8px */
+.workflow-node-video-generation .xyq-gen-try {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 8px;
+  width: 100%;
+  color: #b7b7b7;
+  font-size: 11px;
+}
+
+.workflow-node-video-generation .xyq-gen-try > span {
+  color: #c1c1c1;
+}
+
+.workflow-node-video-generation .xyq-gen-try button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #b7b7b7;
+  font-size: 11px;
+  text-decoration: none;
+}
+
+/* 视频节点浮动提示词面板（Figma 5020-8394 输入框/正常）：贴在节点卡片下方，宽 495px
+   （Figma 输入框实例为 844px，画布上过宽，故意缩窄）；圆角 32px、1px 白边、
+   内边距上 16px 左右 16px 下 12px；阴影与 token 的 shadow-node 一致 */
+.xyq-video-prompt-panel {
+  position: absolute;
+  top: calc(100% + 12px);
+  left: 0;
+  z-index: 5;
+  display: grid;
+  gap: 10px;
+  width: 495px;
+  padding: 16px 16px 12px;
+  border: 1px solid #fff;
+  border-radius: 32px;
+  background: var(--color-background-surface);
+  box-shadow: var(--shadow-node);
+}
+
+/* 提示词输入区（Figma 输入框）：无边框无底色，14px；占位 #c1c1c1 Regular，有内容 #333 Medium；
+   最小高 90px、最大高 184px（超出滚动） */
+.xyq-video-prompt-panel .xyq-gen-prompt {
+  min-height: 90px;
+  max-height: 184px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.xyq-video-prompt-panel .xyq-gen-prompt:placeholder-shown {
+  font-weight: 400;
+}
+
+.xyq-video-prompt-panel .xyq-gen-prompt::placeholder {
+  color: #c1c1c1;
+}
+
+.xyq-video-references {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* 参考缩略图（Figma 5014-5433）：48px，圆角 16px，0.5px #f0f0f1 边；名称 11px Medium 白字
+   叠在缩略图底部（渐变罩），空缺图底 #f2f2f3、居中 16px 图标 */
+.xyq-video-reference-thumb {
+  position: relative;
+  display: block;
+  width: 48px;
+  height: 48px;
+  overflow: hidden;
+  border-radius: 16px;
+}
+
+.xyq-video-reference-thumb img,
+.xyq-video-reference-thumb video {
+  display: block;
+  width: 48px;
+  height: 48px;
+  border: 0.5px solid #f0f0f1;
+  border-radius: 16px;
+  object-fit: cover;
+  background: var(--color-background-sunken);
+}
+
+.xyq-video-reference-thumb-empty {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border: 0.5px solid #f0f0f1;
+  border-radius: 16px;
+  background: #f2f2f3;
+  color: #b7b7b7;
+}
+
+.xyq-video-reference-thumb-label {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  padding: 10px 2px 3px;
+  border-radius: 0 0 16px 16px;
+  background: linear-gradient(to bottom, transparent, rgba(0, 0, 0, 0.45));
+  color: #fff;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  text-align: center;
+}
+
+/* 工具栏（Figma 5020-8394）：整行 gap 12px；底部工具栏区底 #fafafa（有内容时白底），
+   左右 16px、下 12px 贴合面板圆角；工具项高 32px、圆角 18px、无边框 */
+.xyq-video-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin: 0 -16px -12px;
+  padding: 0 16px 12px;
+  border-radius: 0 0 32px 32px;
+  background: #fafafa;
+}
+
+.xyq-video-prompt-panel.is-filled .xyq-video-toolbar {
+  background: #fff;
+}
+
+.xyq-video-toolbar-button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 8px;
+  border: 0;
+  border-radius: 18px;
+  background: transparent;
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.xyq-video-toolbar-button:hover {
+  background: var(--color-interaction);
+}
+
+.xyq-video-toolbar-button--large-icon {
+  padding: 6px;
+}
+
+.xyq-video-toolbar-button--more {
+  margin-left: auto;
+}
+
+.xyq-video-toolbar-model {
+  min-width: 0;
+  max-width: 128px;
+  padding: 8px;
+  border: 0;
+  border-radius: 18px;
+  background: transparent;
+  color: var(--color-text);
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.xyq-video-toolbar-model:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+/* 参数摘要（Figma 输入框工具栏）：三段（画幅·分辨率·时长）以 2px 圆点分隔，段内 8px 间距，
+   末段带 12px 下拉箭头；整组高 32px、圆角 18px、无边框 */
+.xyq-video-toolbar-summary {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 18px;
+  background: transparent;
+  color: var(--color-text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.xyq-video-toolbar-summary:hover {
+  background: var(--color-interaction);
+}
+
+.xyq-video-toolbar-segment {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 4px;
+}
+
+.xyq-video-toolbar-dot {
+  flex: none;
+  width: 2px;
+  height: 2px;
+  border-radius: 50%;
+  background: var(--color-border-divider);
+}
+
+.xyq-video-toolbar-camera {
+  min-width: 0;
+  max-width: 110px;
+  padding: 8px;
+  border: 0;
+  border-radius: 18px;
+  background: transparent;
+  color: var(--color-text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.xyq-video-toolbar-camera.is-unsupported {
+  color: var(--color-text-subtle);
+  cursor: default;
+}
+
+/* 工具栏开关（Figma 输入框工具栏）：标签 12px Semibold #333 + 开关；声音项前带 16px 音频图标 */
+.xyq-video-toolbar-switch {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 8px;
+  border-radius: 18px;
+  color: var(--color-text);
+}
+
+.xyq-video-toolbar-switch .switch-row {
+  gap: 4px;
+  color: var(--color-text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+/* 开关本体（Figma Toggle 组件）：28×16px，开启黑底、白 12px 手柄；关闭沿用灰底 */
+.xyq-video-toolbar-switch .switch-root,
+.xyq-video-config-switch-row .switch-root {
+  width: 28px;
+  height: 16px;
+  padding: 2px;
+}
+
+.xyq-video-toolbar-switch .switch-root[data-state="checked"],
+.xyq-video-config-switch-row .switch-root[data-state="checked"] {
+  background: #000;
+}
+
+.xyq-video-toolbar-switch .switch-thumb,
+.xyq-video-config-switch-row .switch-thumb {
+  width: 12px;
+  height: 12px;
+}
+
+.xyq-video-toolbar-switch .switch-root[data-state="checked"] .switch-thumb,
+.xyq-video-config-switch-row .switch-root[data-state="checked"] .switch-thumb {
+  transform: translateX(12px);
+}
+
+.xyq-video-send {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 18px;
+  background: #cecece;
+  color: var(--color-text-subtle);
+  cursor: pointer;
+}
+
+.xyq-video-send.is-ready {
+  background: #000;
+  color: var(--color-background-surface);
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.15);
+}
+
+.xyq-video-send:disabled {
+  cursor: default;
+  opacity: 1;
+}
+
+/* “视频生成”配置面板：浮在节点右侧。面板外壳按文件中实际存在的浮动面板
+   （Model menu 5052:8106、参数调整 5054:10013）取精确值：416px 宽、圆角 35px、
+   rgba(250,250,250,0.9) 底 + 10px 毛玻璃、1px 白边；内边距 16px；阴影与 shadow-node 一致。
+   注：“视频生成”面板本身在文件中未定位到对应节点，字段布局沿用浏览器读稿 */
+.xyq-video-config-panel {
+  position: absolute;
+  top: 0;
+  left: calc(100% + 12px);
+  z-index: 6;
+  display: grid;
+  gap: 14px;
+  width: 416px;
+  max-height: 560px;
+  overflow-y: auto;
+  padding: 16px;
+  border: 1px solid #fff;
+  border-radius: 35px;
+  background: rgba(250, 250, 250, 0.9);
+  box-shadow: var(--shadow-node);
+  backdrop-filter: blur(10px);
+}
+
+.xyq-video-config-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-text);
+}
+
+.xyq-video-config-header h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.xyq-video-config-header-actions {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.xyq-video-config-icon-button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.xyq-video-config-icon-button:hover {
+  background: var(--color-background-surface-hover);
+}
+
+.xyq-video-config-icon-button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.xyq-video-config-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.xyq-video-config-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--color-background-sunken);
+  color: var(--color-text-subtle);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.xyq-video-config-fields {
+  display: grid;
+  gap: 10px;
+}
+
+.xyq-video-config-field {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  color: var(--color-text-subtle);
+  font-size: 13px;
+}
+
+.xyq-video-config-field-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.xyq-video-config-select,
+.xyq-video-config-input {
+  width: 100%;
+  height: 36px;
+  min-width: 0;
+  padding: 0 10px;
+  border: 1px solid var(--color-border-divider);
+  border-radius: 8px;
+  background: var(--color-background-surface);
+  color: var(--color-text);
+  font-size: 13px;
+}
+
+.xyq-video-config-select:disabled,
+.xyq-video-config-input:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.xyq-video-config-note {
+  margin: -4px 0 0;
+  color: var(--color-text-subtle);
+  font-size: 12px;
+}
+
+.xyq-video-config-switches {
+  display: grid;
+  gap: 10px;
+}
+
+.xyq-video-config-switch-row {
+  display: grid;
+  gap: 2px;
+}
+
+.xyq-video-config-switch-row .switch-row {
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+}
+
+.xyq-video-config-connect {
+  display: grid;
+  gap: 8px;
+}
+
+.xyq-video-config-connect-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.xyq-video-config-connect-box {
+  display: grid;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--color-border-divider);
+  border-radius: 12px;
+  background: var(--color-background-surface);
+}
+
+.xyq-video-config-connect-group {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.xyq-video-config-connect-group > strong {
+  color: var(--color-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.xyq-video-config-connect-group > span {
+  overflow: hidden;
+  color: var(--color-text-subtle);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.xyq-video-config-connect-empty {
+  opacity: 0.7;
+}
+
+/* 视频节点的浮动面板要盖住相邻节点 */
+.react-flow__node:has(> .workflow-node-video-generation) {
+  z-index: 5;
+}
+
+.react-flow__node:has(.xyq-video-config-panel) {
+  z-index: 20;
+}
+
+/* 深色模式：上面写死的浅色设计稿值在深色下改回现有 token（设计稿无深色值） */
+:root[data-theme="dark"] .xyq-gen-card.is-video {
+  border-color: var(--color-border-divider);
+  background: var(--color-background-surface);
+}
+
+:root[data-theme="dark"] .workflow-node-video-generation:hover .xyq-gen-card.is-video,
+:root[data-theme="dark"] .workflow-node-video-generation.is-selected .xyq-gen-card.is-video {
+  border-color: var(--color-border-divider);
+  background: var(--color-background-surface-hover);
+}
+
+:root[data-theme="dark"] .workflow-node-video-generation .xyq-gen-empty-button {
+  color: var(--color-text);
+}
+
+:root[data-theme="dark"] .xyq-video-prompt-panel {
+  border-color: var(--color-border-divider);
+}
+
+:root[data-theme="dark"] .xyq-video-toolbar,
+:root[data-theme="dark"] .xyq-video-prompt-panel.is-filled .xyq-video-toolbar {
+  background: transparent;
+}
+
+:root[data-theme="dark"] .xyq-video-config-panel {
+  border-color: var(--color-border-divider);
+  background: rgba(28, 28, 28, 0.9);
+}
+
+:root[data-theme="dark"] .xyq-video-toolbar-switch .switch-root[data-state="checked"],
+:root[data-theme="dark"] .xyq-video-config-switch-row .switch-root[data-state="checked"],
+:root[data-theme="dark"] .xyq-video-send.is-ready {
+  background: var(--color-text);
+}
+
+:root[data-theme="dark"] .xyq-video-send {
+  background: var(--color-disabled);
 }
 
 .node-parameter-field {
