@@ -27,6 +27,18 @@ const FALLBACK_QUALITIES = ["720p", "1080p"];
 const FALLBACK_DURATIONS = [5, 8];
 const AUDIO_DURATIONS = [5, 10, 15, 30, 60];
 const EMPTY_REFERENCE_ASSIGNMENTS: Record<string, TaskReferenceAssignment> = {};
+const PIXVERSE_MODEL_DISPLAY_NAME_FALLBACKS: Record<string, string> = {
+  v6: "PixVerse V6"
+};
+
+function pixverseModelDisplayName(
+  modelId: string,
+  models?: readonly { id: string; displayName: string }[]
+): string {
+  return models?.find((model) => model.id === modelId)?.displayName
+    || PIXVERSE_MODEL_DISPLAY_NAME_FALLBACKS[modelId]
+    || modelId;
+}
 
 const STYLE_OPTIONS: Array<{ value: string; labelKey: TranslationKey }> = [
   { value: "auto", labelKey: "xyqGen.styleAuto" },
@@ -452,6 +464,7 @@ function VideoPromptPanel(props: {
   onAddReference: () => void;
   onMention: () => void;
   modelId: string;
+  modelDisplayName: string;
   models: VideoModelMenuItem[];
   modelLoading: boolean;
   onModelChange: (value: string) => void;
@@ -489,7 +502,7 @@ function VideoPromptPanel(props: {
     promptDraft, promptRef, placeholder, disabled,
     onPromptChange, onCompositionStart, onCompositionEnd, onFocus, onBlur,
     references, onAddReference, onMention,
-    modelId, models, modelLoading, onModelChange,
+    modelId, modelDisplayName, models, modelLoading, onModelChange,
     summaryLabel, onOpenConfig,
     menu, onToggleMenu,
     quality, qualityOptions, onQualityChange,
@@ -545,9 +558,7 @@ function VideoPromptPanel(props: {
           onClick={() => onToggleMenu("model")}
         >
           <span className="xyq-video-toolbar-model-label">
-            {models.length
-              ? models.find((model) => model.id === modelId)?.displayName || modelId
-              : modelLoading ? t("xyqGen.modelLoading") : t("xyqGen.modelUnavailable")}
+            {modelDisplayName || (modelLoading ? t("xyqGen.modelLoading") : t("xyqGen.modelUnavailable"))}
           </span>
           <Icon name="xyq-chevron-down" size={12} />
         </button>
@@ -560,11 +571,11 @@ function VideoPromptPanel(props: {
           ))}
           <Icon name="xyq-chevron-down" size={12} />
         </button>
-        {cameraSupported ? (
+        {references.length ? (
           <select
             className="xyq-video-toolbar-camera nodrag"
             value={cameraValue}
-            disabled={disabled}
+            disabled={disabled || !cameraSupported}
             aria-label={t("xyqGen.cameraMovement")}
             onChange={(event) => onCameraChange(event.currentTarget.value)}
           >
@@ -573,16 +584,7 @@ function VideoPromptPanel(props: {
               <option key={option} value={option}>{option}</option>
             ))}
           </select>
-        ) : (
-          <select
-            className="xyq-video-toolbar-camera is-unsupported nodrag"
-            value=""
-            disabled
-            aria-label={`${t("xyqGen.cameraMovement")} · ${t("xyqGen.notSupportedYet")}`}
-          >
-            <option value="">{`${t("xyqGen.cameraMovement")} · ${t("xyqGen.notSupportedYet")}`}</option>
-          </select>
-        )}
+        ) : null}
         <span className="xyq-video-toolbar-switch" title={t("workflow.pixverseAudio")}>
           <Icon name="voice-5-bars, soundwave.svg" size={16} />
           <Switch label={t("workflow.pixverseAudio")} checked={audio} onCheckedChange={onAudioChange} />
@@ -933,8 +935,9 @@ function XyqGenNodeComponent({ id, data, selected, genKind }: Props & { genKind:
     || (data.pixverseModelSource !== "custom" && (!data.pixverseModel || data.pixverseModel === capabilities?.defaultModel));
   const preferredExists = Boolean(capabilities?.models.some((model) => model.id === imageDefaultModel));
   const effectiveDefaultModel = isImage && imageDefaultReady && preferredExists ? imageDefaultModel : capabilities?.defaultModel || "";
-  const modelId = followingDefault ? effectiveDefaultModel : data.pixverseModel || capabilities?.defaultModel || "";
+  const modelId = followingDefault ? effectiveDefaultModel || data.pixverseModel || "" : data.pixverseModel || capabilities?.defaultModel || "";
   const selectedModel = capabilities?.models.find((model) => model.id === modelId);
+  const modelDisplayName = pixverseModelDisplayName(modelId, capabilities?.models);
   const parameterSpecs: Record<string, PixverseParameterCapability> = {};
   if (capabilities) {
     for (const [name, spec] of Object.entries({ ...capabilities.parameters, ...(selectedModel?.parameters || {}) })) {
@@ -1061,7 +1064,7 @@ function XyqGenNodeComponent({ id, data, selected, genKind }: Props & { genKind:
   });
   const modelSelectOptions = modelOptions.length
     ? modelOptions
-    : [{ value: "", label: loading ? t("xyqGen.modelLoading") : t("xyqGen.modelUnavailable") }];
+    : [{ value: modelId, label: modelDisplayName || (loading ? t("xyqGen.modelLoading") : t("xyqGen.modelUnavailable")) }];
   const summaryLabel = `${aspectRatio} · ${quality.toUpperCase()} · ${duration}s`;
   const modelMenuItems: VideoModelMenuItem[] = (capabilities?.models || [])
     .filter((model) => !hiddenModels.includes(model.id))
@@ -1210,6 +1213,7 @@ function XyqGenNodeComponent({ id, data, selected, genKind }: Props & { genKind:
             onAddReference={openUpload}
             onMention={insertMention}
             modelId={modelId}
+            modelDisplayName={modelDisplayName}
             models={modelMenuItems}
             modelLoading={loading}
             onModelChange={changeModel}
@@ -1282,7 +1286,7 @@ function XyqGenNodeComponent({ id, data, selected, genKind }: Props & { genKind:
               onOffPeakChange={(checked) => changeSetting("off_peak", checked)}
               capabilitiesFailed={failed}
               videoMethod={videoMethod}
-              modelDisplayName={selectedModel?.displayName || ""}
+              modelDisplayName={modelDisplayName}
               videoItems={videoItems}
               imageItems={imageItems}
               running={running}

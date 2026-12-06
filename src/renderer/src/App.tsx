@@ -9249,9 +9249,16 @@ function App(): ReactElement {
     void runGroupNode(selectedNode.id);
   }, [isCanvasView, runGroupNode, selectedNode, setStatus, setTaskRunModeOverride, t]);
 
+  const selectedNodeKind = selectedNode?.data.nodeKind;
+
   useEffect(() => {
-    if (selectedNodeId && isCanvasView) setDrawer("node");
-  }, [selectedNodeId, isCanvasView, setDrawer]);
+    if (!selectedNodeId || !isCanvasView) return;
+    if (selectedNodeKind === "image-generation" || selectedNodeKind === "video-generation" || selectedNodeKind === "audio-generation") {
+      if (drawer === "node") setDrawer(null);
+      return;
+    }
+    setDrawer("node");
+  }, [drawer, isCanvasView, selectedNodeId, selectedNodeKind, setDrawer]);
 
   const fitCanvas = useCallback(() => {
     if (!isCanvasView) return;

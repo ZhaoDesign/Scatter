@@ -13551,6 +13551,8 @@ button.results-card:focus-visible {
 }
 
 .workflow-node-video-generation .xyq-gen-empty-button {
+  display: inline-flex;
+  align-items: center;
   min-width: 0;
   padding: 0;
   border: 0;
