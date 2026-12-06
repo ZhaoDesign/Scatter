@@ -26,6 +26,7 @@ const FALLBACK_ASPECT_RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4"];
 const FALLBACK_QUALITIES = ["720p", "1080p"];
 const FALLBACK_DURATIONS = [5, 8];
 const AUDIO_DURATIONS = [5, 10, 15, 30, 60];
+const EMPTY_REFERENCE_ASSIGNMENTS: Record<string, TaskReferenceAssignment> = {};
 
 const STYLE_OPTIONS: Array<{ value: string; labelKey: TranslationKey }> = [
   { value: "auto", labelKey: "xyqGen.styleAuto" },
@@ -53,7 +54,7 @@ function nextFreeNumber(used: Set<number>): number {
  * (same @图N / @视频N numbering) instead of relying on App.tsx.
  */
 export function useLocalReferenceMedia(nodeId: string): Array<{ node: ScatterNode; assignment: TaskReferenceAssignment }> {
-  const referenceAssignments = useScatterStore((state) => state.nodes.find((item) => item.id === nodeId)?.data.referenceAssignments || {});
+  const referenceAssignments = useScatterStore((state) => state.nodes.find((item) => item.id === nodeId)?.data.referenceAssignments ?? EMPTY_REFERENCE_ASSIGNMENTS);
   const connected = useScatterStore(useShallow((state) => state.edges
     .filter((edge) => edge.target === nodeId && !edge.targetHandle)
     .map((edge) => state.nodes.find((node) => node.id === edge.source))

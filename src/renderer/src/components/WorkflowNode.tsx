@@ -2530,13 +2530,13 @@ function WorkflowNodeComponent(props: Props): ReactElement {
   if (kind === "audio-extract") return <AudioExtractionNode {...props} />;
   if (kind === "video-processing") return <VideoProcessingNode {...props} />;
   if (kind === "video-first-frame-replace") return <VideoFirstFrameReplaceNode {...props} />;
+  if (kind === "image-generation" || kind === "video-generation" || kind === "audio-generation") return <XyqGenNode {...props} genKind={kind} />;
   if (isPixverseGenerationKind(kind)) return <PixverseGenerationNode {...props} />;
   if (kind === "viggle-remake") return <ViggleRemakeNode {...props} />;
   if (kind === "viggle-image-generation") return <ViggleImageGenerationNode {...props} />;
   if (kind === "viggle-swap-demo") return <ViggleSwapDemoNode {...props} />;
   if (kind === "viggle-swap-demo2") return <ViggleSwapDemo2Node {...props} />;
   if (kind === "multitrack-editor") return <MultitrackEditorNode {...props} />;
-  if (kind === "image-generation" || kind === "video-generation" || kind === "audio-generation") return <XyqGenNode {...props} genKind={kind} />;
   if (kind === "text-note") return <XyqTextNode {...props} />;
   return <MediaNode {...props} />;
 }
