@@ -74,7 +74,8 @@ const kindLabel: Record<WorkflowNodeKind, string> = {
   "image-generation": "图片生成",
   "video-generation": "视频生成",
   "audio-generation": "音频生成",
-  "text-note": "文本节点"
+  "text-note": "文本节点",
+  "director-desk": "3D 导演台"
 };
 
 const kindLabelKeys: Partial<Record<WorkflowNodeKind, TranslationKey>> = {
@@ -2514,6 +2515,28 @@ function MultitrackEditorNode({ id, data, selected }: Props): ReactElement {
   );
 }
 
+function DirectorDeskNode({ id, data, selected }: Props): ReactElement {
+  const { t } = useI18n();
+  const scene = data.directorScene;
+  const characterCount = scene?.characters.length ?? 0;
+  const cameraCount = scene?.cameras.length ?? 0;
+  const frameCount = scene?.storyboardFrames.length ?? 0;
+  return (
+    <NodeShell id={id} data={data} selected={selected} icon="video">
+      <div className="workflow-node-standard-content multitrack-editor-node-content nodrag">
+        <div className="multitrack-editor-node-summary">
+          <span>{t("workflow.directorDeskCharacters", { count: characterCount })}</span>
+          <strong>{t("workflow.directorDeskCameras", { count: cameraCount })}</strong>
+          <small>{t("directorDesk.storyboardCount", { count: frameCount })}</small>
+        </div>
+        <button className="multitrack-editor-node-open" type="button" onClick={() => taskNodeActions?.openDirectorDesk?.(id)}>
+          {t("workflow.openDirectorDesk")}
+        </button>
+      </div>
+    </NodeShell>
+  );
+}
+
 function WorkflowNodeComponent(props: Props): ReactElement {
   const kind = props.data.nodeKind || "task";
   if (kind === "audio-reference") return <AudioReferenceNode {...props} />;
@@ -2538,6 +2561,7 @@ function WorkflowNodeComponent(props: Props): ReactElement {
   if (kind === "viggle-swap-demo2") return <ViggleSwapDemo2Node {...props} />;
   if (kind === "multitrack-editor") return <MultitrackEditorNode {...props} />;
   if (kind === "text-note") return <XyqTextNode {...props} />;
+  if (kind === "director-desk") return <DirectorDeskNode {...props} />;
   return <MediaNode {...props} />;
 }
 
