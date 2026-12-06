@@ -90,6 +90,7 @@ function normalizeCapabilities(mode: PixverseCreateMode, value: unknown): Pixver
       id: model.id,
       displayName: typeof model.display_name === "string" ? model.display_name : model.id,
       ...(typeof model.default === "boolean" ? { default: model.default } : {}),
+      ...(typeof model.description === "string" ? { description: model.description } : {}),
       parameters: normalizeParameterMap(model.parameters)
     }];
   });

@@ -51,6 +51,8 @@ export interface PixverseModelCapability {
   id: string;
   displayName: string;
   default?: boolean;
+  /** CLI 提供的模型说明（有才显示；没有不编）。 */
+  description?: string;
   parameters: Record<string, PixverseParameterCapability>;
 }
 

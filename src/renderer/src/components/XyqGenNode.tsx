@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactElement, type RefObject } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactElement, type RefObject } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type {
   PixverseCapabilityValue,
@@ -205,6 +205,228 @@ type VideoReferenceThumb = {
   fileUrl?: string;
 };
 
+type VideoFloatingMenu = "model" | "params" | null;
+
+type VideoModelMenuItem = {
+  id: string;
+  displayName: string;
+  description?: string;
+};
+
+/** 画幅小图标：按比例画的 20px 描边矩形（设计稿 icon/比例/* 的等价画法，不编图标路径）。 */
+function RatioTileIcon({ ratio }: { ratio: string }): ReactElement {
+  const [width, height] = ratio.split(":").map(Number);
+  const valid = Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0;
+  const scale = valid ? 16 / Math.max(width, height) : 1;
+  const rectWidth = valid ? Math.max(2, Math.round(width * scale)) : 14;
+  const rectHeight = valid ? Math.max(2, Math.round(height * scale)) : 14;
+  return (
+    <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+      <rect x={(20 - rectWidth) / 2} y={(20 - rectHeight) / 2} width={rectWidth} height={rectHeight} rx="1.5" stroke="currentColor" strokeWidth="1.5" />
+    </svg>
+  );
+}
+
+/**
+ * 模型选择浮层（Figma 5061-10103，Model menu 5052:8106）。
+ * 416×322、圆角 35px、毛玻璃白底；头 "模型选择" 12px #a9a9aa；行 384px、
+ * 图标盒 40px #eeeeef、名称 14px Medium、说明 11px #a2a2a4；选中行底
+ * rgba(0,0,0,0.02) + 12px ✓。行来自 PixVerse 能力里的模型（不是设计稿的
+ * Seedance 列表）；说明只有 CLI 给了才显示，否则显示与名称不同的模型 id，
+ * 都没有时只显示名称，不编文案。
+ */
+function VideoModelMenu(props: {
+  models: VideoModelMenuItem[];
+  selectedId: string;
+  loading: boolean;
+  onSelect: (id: string) => void;
+}): ReactElement {
+  const { t } = useI18n();
+  const { models, selectedId, loading, onSelect } = props;
+  return (
+    <div className="xyq-video-float-menu xyq-video-model-menu nodrag nopan nowheel" role="menu" aria-label={t("xyqGen.modelSelect")}>
+      <div className="xyq-video-float-menu-header">
+        <p>{t("xyqGen.modelSelect")}</p>
+      </div>
+      <div className="xyq-video-model-menu-list">
+        {loading ? (
+          <p className="xyq-video-float-menu-empty" role="status">{t("xyqGen.modelLoading")}</p>
+        ) : !models.length ? (
+          <p className="xyq-video-float-menu-empty" role="status">{t("xyqGen.modelUnavailable")}</p>
+        ) : models.map((model) => (
+          <button
+            type="button"
+            key={model.id}
+            className={`xyq-video-model-row ${model.id === selectedId ? "is-selected" : ""}`}
+            role="menuitemradio"
+            aria-checked={model.id === selectedId}
+            onClick={() => onSelect(model.id)}
+          >
+            <span className="xyq-video-model-row-icon"><Icon name="xyq-cube" size={16} /></span>
+            <span className="xyq-video-model-row-text">
+              <span className="xyq-video-model-row-name">{model.displayName}</span>
+              {model.description ? <span className="xyq-video-model-row-desc">{model.description}</span> : null}
+            </span>
+            {model.id === selectedId ? <Icon name="xyq-check" size={12} /> : null}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 时长滑杆（Figma 5061-10584 参数调整 · 时长）：黑色填充条 + 刻度 + 右侧
+ * "{n}s" 数值 pill。范围取能力 duration 枚举的最小/最大值，拖动时按
+ * 1 秒步进，松开后吸附到最近的枚举值再提交；只有一个可选值时禁用。
+ */
+function VideoDurationSlider(props: {
+  value: number;
+  options: number[];
+  disabled: boolean;
+  onCommit: (value: number) => void;
+}): ReactElement {
+  const { t } = useI18n();
+  const { value, options, disabled, onCommit } = props;
+  const sorted = [...options].sort((a, b) => a - b);
+  const min = sorted[0] ?? 5;
+  const max = sorted[sorted.length - 1] ?? 5;
+  const [draft, setDraft] = useState(value);
+  useEffect(() => { setDraft(value); }, [value]);
+  const snap = (next: number): number =>
+    sorted.reduce((best, option) => Math.abs(option - next) < Math.abs(best - next) ? option : best, sorted[0] ?? next);
+  const percent = max > min ? ((draft - min) / (max - min)) * 100 : 100;
+  const commitDraft = (): void => {
+    const snapped = snap(draft);
+    if (snapped !== value) onCommit(snapped);
+  };
+  return (
+    <div className="xyq-video-duration-row">
+      <input
+        type="range"
+        className="xyq-video-duration-slider nodrag"
+        min={min}
+        max={max}
+        step={1}
+        value={draft}
+        disabled={disabled || sorted.length < 2}
+        aria-label={t("xyqGen.duration")}
+        style={{ "--xyq-duration-fill": `${percent}%` } as CSSProperties}
+        onChange={(event) => setDraft(Number(event.currentTarget.value))}
+        onPointerUp={commitDraft}
+        onKeyUp={commitDraft}
+        onBlur={commitDraft}
+      />
+      <span className="xyq-video-duration-value">{`${snap(draft)}s`}</span>
+    </div>
+  );
+}
+
+/**
+ * 其他参数选择浮层（Figma 5061-10584，参数调整 5054:10013）。
+ * 416px、圆角 35px、毛玻璃白底；四组：分辨率 pill 行、宽高比 4 列格、
+ * 时长滑杆 + 数值 pill、创建数量 4 列格。组标题 12px #a9a9aa；选中项底
+ * rgba(0,0,0,0.02) + #333 Semibold，未选中 #a2a2a4。选项全部来自 PixVerse
+ * 能力枚举（设计稿里三格都写 "480P" 只是占位重复，不照抄）；"自动"表示
+ * 不存画幅值、走能力默认值。
+ */
+function VideoParamsPanel(props: {
+  quality: string;
+  qualityOptions: string[];
+  onQualityChange: (value: string) => void;
+  aspectRatioAuto: boolean;
+  aspectRatio: string;
+  aspectRatioOptions: string[];
+  onAspectRatioChange: (value: string | null) => void;
+  duration: number;
+  durationOptions: number[];
+  onDurationChange: (value: number) => void;
+  count: number;
+  countOptions: number[];
+  onCountChange: (value: number) => void;
+  disabled: boolean;
+}): ReactElement {
+  const { t } = useI18n();
+  const {
+    quality, qualityOptions, onQualityChange,
+    aspectRatioAuto, aspectRatio, aspectRatioOptions, onAspectRatioChange,
+    duration, durationOptions, onDurationChange,
+    count, countOptions, onCountChange, disabled
+  } = props;
+  return (
+    <div className="xyq-video-float-menu xyq-video-params-panel nodrag nopan nowheel" role="dialog" aria-label={t("xyqGen.promptOpenParams")}>
+      <section className="xyq-video-params-section">
+        <h4 className="xyq-video-params-section-title">{t("xyqGen.resolution")}</h4>
+        <div className="xyq-video-params-row">
+          {qualityOptions.map((option) => (
+            <button
+              type="button"
+              key={option}
+              className={`xyq-video-params-pill ${option === quality ? "is-selected" : ""}`}
+              disabled={disabled}
+              aria-pressed={option === quality}
+              onClick={() => onQualityChange(option)}
+            >
+              {option.toUpperCase()}
+            </button>
+          ))}
+        </div>
+      </section>
+      <section className="xyq-video-params-section">
+        <h4 className="xyq-video-params-section-title">{t("xyqGen.aspectRatio")}</h4>
+        <div className="xyq-video-params-grid">
+          <button
+            type="button"
+            className={`xyq-video-params-tile ${aspectRatioAuto ? "is-selected" : ""}`}
+            disabled={disabled}
+            aria-pressed={aspectRatioAuto}
+            onClick={() => onAspectRatioChange(null)}
+          >
+            <Icon name="xyq-fit" size={20} />
+            <span>{t("xyqGen.styleAuto")}</span>
+          </button>
+          {aspectRatioOptions.map((option) => (
+            <button
+              type="button"
+              key={option}
+              className={`xyq-video-params-tile ${!aspectRatioAuto && option === aspectRatio ? "is-selected" : ""}`}
+              disabled={disabled}
+              aria-pressed={!aspectRatioAuto && option === aspectRatio}
+              onClick={() => onAspectRatioChange(option)}
+            >
+              <RatioTileIcon ratio={option} />
+              <span>{option}</span>
+            </button>
+          ))}
+        </div>
+      </section>
+      <section className="xyq-video-params-section">
+        <h4 className="xyq-video-params-section-title">{t("xyqGen.duration")}</h4>
+        <div className="xyq-video-params-row">
+          <VideoDurationSlider value={duration} options={durationOptions} disabled={disabled} onCommit={onDurationChange} />
+        </div>
+      </section>
+      <section className="xyq-video-params-section">
+        <h4 className="xyq-video-params-section-title">{t("xyqGen.createCount")}</h4>
+        <div className="xyq-video-params-grid">
+          {countOptions.map((option) => (
+            <button
+              type="button"
+              key={option}
+              className={`xyq-video-params-tile ${option === count ? "is-selected" : ""}`}
+              disabled={disabled}
+              aria-pressed={option === count}
+              onClick={() => onCountChange(option)}
+            >
+              <span>{option}</span>
+            </button>
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+}
+
 /**
  * Floating prompt panel below the video card (Figma 5014-5268 / 5361 / 5433).
  * The Figma input box is 844px wide as a standalone instance, wider than the
@@ -212,6 +434,8 @@ type VideoReferenceThumb = {
  * panel that floats over the canvas instead of being squeezed into the node.
  * ✦200 from the design is intentionally omitted: there is no real
  * cost/credits data source in the code, so no number is invented.
+ * 模型选择（5061-10103）与参数调整（5061-10584）是工具栏上的两个浮层：
+ * 点模型名开模型菜单，点参数摘要开参数面板，都浮在提示词面板上方。
  */
 function VideoPromptPanel(props: {
   promptDraft: string;
@@ -227,11 +451,26 @@ function VideoPromptPanel(props: {
   onAddReference: () => void;
   onMention: () => void;
   modelId: string;
-  modelOptions: Array<{ value: string; label: string }>;
+  models: VideoModelMenuItem[];
   modelLoading: boolean;
   onModelChange: (value: string) => void;
   summaryLabel: string;
   onOpenConfig: () => void;
+  menu: VideoFloatingMenu;
+  onToggleMenu: (menu: Exclude<VideoFloatingMenu, null>) => void;
+  quality: string;
+  qualityOptions: string[];
+  onQualityChange: (value: string) => void;
+  aspectRatioAuto: boolean;
+  aspectRatio: string;
+  aspectRatioOptions: string[];
+  onAspectRatioChange: (value: string | null) => void;
+  durationSeconds: number;
+  durationOptions: number[];
+  onDurationChange: (value: number) => void;
+  count: number;
+  countOptions: number[];
+  onCountChange: (value: number) => void;
   cameraValue: string;
   cameraOptions: string[];
   cameraSupported: boolean;
@@ -249,8 +488,13 @@ function VideoPromptPanel(props: {
     promptDraft, promptRef, placeholder, disabled,
     onPromptChange, onCompositionStart, onCompositionEnd, onFocus, onBlur,
     references, onAddReference, onMention,
-    modelId, modelOptions, modelLoading, onModelChange,
+    modelId, models, modelLoading, onModelChange,
     summaryLabel, onOpenConfig,
+    menu, onToggleMenu,
+    quality, qualityOptions, onQualityChange,
+    aspectRatioAuto, aspectRatio, aspectRatioOptions, onAspectRatioChange,
+    durationSeconds, durationOptions, onDurationChange,
+    count, countOptions, onCountChange,
     cameraValue, cameraOptions, cameraSupported, onCameraChange,
     audio, onAudioChange, relax, onRelaxChange,
     canRun, hasPrompt, onRun
@@ -291,19 +535,22 @@ function VideoPromptPanel(props: {
         <button type="button" className="xyq-video-toolbar-button" title={t("xyqGen.promptMention")} aria-label={t("xyqGen.promptMention")} onClick={onMention}>
           <Icon name="xyq-at" size={16} />
         </button>
-        <select
-          className="xyq-video-toolbar-model nodrag"
-          value={modelId}
-          disabled={disabled || modelLoading || !modelOptions.length}
-          aria-label={t("xyqGen.model")}
-          onChange={(event) => onModelChange(event.currentTarget.value)}
+        <button
+          type="button"
+          className={`xyq-video-toolbar-model-button ${menu === "model" ? "is-open" : ""}`}
+          disabled={disabled || modelLoading || !models.length}
+          aria-label={t("xyqGen.modelSelect")}
+          aria-expanded={menu === "model"}
+          onClick={() => onToggleMenu("model")}
         >
-          {!modelOptions.length ? <option value="">{modelLoading ? t("xyqGen.modelLoading") : t("xyqGen.modelUnavailable")}</option> : null}
-          {modelOptions.map((option) => (
-            <option key={option.value} value={option.value}>{option.label}</option>
-          ))}
-        </select>
-        <button type="button" className="xyq-video-toolbar-summary" onClick={onOpenConfig} aria-label={t("xyqGen.promptOpenParams")}>
+          <span className="xyq-video-toolbar-model-label">
+            {models.length
+              ? models.find((model) => model.id === modelId)?.displayName || modelId
+              : modelLoading ? t("xyqGen.modelLoading") : t("xyqGen.modelUnavailable")}
+          </span>
+          <Icon name="xyq-chevron-down" size={12} />
+        </button>
+        <button type="button" className={`xyq-video-toolbar-summary ${menu === "params" ? "is-open" : ""}`} onClick={() => onToggleMenu("params")} aria-label={t("xyqGen.promptOpenParams")} aria-expanded={menu === "params"}>
           {summaryLabel.split(" · ").map((segment, index) => (
             <span className="xyq-video-toolbar-segment" key={`${index}:${segment}`}>
               {index ? <span className="xyq-video-toolbar-dot" aria-hidden="true" /> : null}
@@ -358,6 +605,32 @@ function VideoPromptPanel(props: {
           <Icon name="arrow-up-sm" size={16} />
         </button>
       </div>
+      {menu === "model" ? (
+        <VideoModelMenu
+          models={models}
+          selectedId={modelId}
+          loading={modelLoading}
+          onSelect={(id) => { onModelChange(id); onToggleMenu("model"); }}
+        />
+      ) : null}
+      {menu === "params" ? (
+        <VideoParamsPanel
+          quality={quality}
+          qualityOptions={qualityOptions}
+          onQualityChange={onQualityChange}
+          aspectRatioAuto={aspectRatioAuto}
+          aspectRatio={aspectRatio}
+          aspectRatioOptions={aspectRatioOptions}
+          onAspectRatioChange={onAspectRatioChange}
+          duration={durationSeconds}
+          durationOptions={durationOptions}
+          onDurationChange={onDurationChange}
+          count={count}
+          countOptions={countOptions}
+          onCountChange={onCountChange}
+          disabled={disabled}
+        />
+      ) : null}
     </div>
   );
 }
@@ -697,6 +970,10 @@ function XyqGenNodeComponent({ id, data, selected, genKind }: Props & { genKind:
   const [nodeHovered, setNodeHovered] = useState(false);
   const [hoverSuppressed, setHoverSuppressed] = useState(false);
   const configPanelOpen = isVideo && (panelPinned || (nodeHovered && !hoverSuppressed));
+  const [floatingMenu, setFloatingMenu] = useState<VideoFloatingMenu>(null);
+  const toggleFloatingMenu = (menu: Exclude<VideoFloatingMenu, null>): void => {
+    setFloatingMenu((current) => current === menu ? null : menu);
+  };
 
   const clearSetting = (name: string): void => {
     const next = { ...(data.pixverseSettings || {}) };
@@ -785,6 +1062,18 @@ function XyqGenNodeComponent({ id, data, selected, genKind }: Props & { genKind:
     ? modelOptions
     : [{ value: "", label: loading ? t("xyqGen.modelLoading") : t("xyqGen.modelUnavailable") }];
   const summaryLabel = `${aspectRatio} · ${quality.toUpperCase()} · ${duration}s`;
+  const modelMenuItems: VideoModelMenuItem[] = (capabilities?.models || [])
+    .filter((model) => !hiddenModels.includes(model.id))
+    .map((model) => ({
+      id: model.id,
+      displayName: model.displayName,
+      description: model.description ?? (model.id !== model.displayName ? model.id : undefined)
+    }));
+  const numericDurationOptions = durationOptions
+    .map((option) => Number(option))
+    .filter((option) => Number.isFinite(option))
+    .sort((a, b) => a - b);
+  const durationSeconds = Number.isFinite(Number(duration)) ? Number(duration) : numericDurationOptions[0] ?? 5;
 
   const insertMention = (): void => {
     const element = promptRef.current;
@@ -816,6 +1105,7 @@ function XyqGenNodeComponent({ id, data, selected, genKind }: Props & { genKind:
     setPanelPinned(true);
   };
   const openConfigPanel = (): void => {
+    setFloatingMenu(null);
     setHoverSuppressed(false);
     setPanelPinned(true);
   };
@@ -823,6 +1113,24 @@ function XyqGenNodeComponent({ id, data, selected, genKind }: Props & { genKind:
     setPanelPinned(false);
     setHoverSuppressed(true);
   };
+
+  useEffect(() => {
+    if (!floatingMenu) return undefined;
+    const onPointerDown = (event: PointerEvent): void => {
+      if (event.target instanceof HTMLElement
+        && event.target.closest(".xyq-video-float-menu, .xyq-video-toolbar-model-button, .xyq-video-toolbar-summary")) return;
+      setFloatingMenu(null);
+    };
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") setFloatingMenu(null);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [floatingMenu]);
 
   useEffect(() => {
     if (!panelPinned) return undefined;
@@ -901,11 +1209,29 @@ function XyqGenNodeComponent({ id, data, selected, genKind }: Props & { genKind:
             onAddReference={openUpload}
             onMention={insertMention}
             modelId={modelId}
-            modelOptions={modelOptions}
+            models={modelMenuItems}
             modelLoading={loading}
             onModelChange={changeModel}
             summaryLabel={summaryLabel}
             onOpenConfig={openConfigPanel}
+            menu={floatingMenu}
+            onToggleMenu={toggleFloatingMenu}
+            quality={quality}
+            qualityOptions={qualityOptions}
+            onQualityChange={(value) => changeSetting("quality", value)}
+            aspectRatioAuto={settings.aspect_ratio === undefined}
+            aspectRatio={aspectRatio}
+            aspectRatioOptions={aspectRatioOptions}
+            onAspectRatioChange={(value) => {
+              if (value === null) clearSetting("aspect_ratio");
+              else changeSetting("aspect_ratio", value);
+            }}
+            durationSeconds={durationSeconds}
+            durationOptions={numericDurationOptions}
+            onDurationChange={(value) => changeSetting("duration", value)}
+            count={countValue}
+            countOptions={countOptions}
+            onCountChange={(value) => changeSetting("count", value)}
             cameraValue={cameraValue}
             cameraOptions={cameraOptions}
             cameraSupported={isSpecSupported(cameraSpec)}
