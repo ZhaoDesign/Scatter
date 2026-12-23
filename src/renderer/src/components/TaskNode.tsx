@@ -7,6 +7,7 @@ import { useI18n } from "../lib/i18n";
 import { shortcuts } from "../lib/shortcuts";
 import { formatBytes } from "../lib/utils";
 import { useScatterStore } from "../store/scatterStore";
+import { selectConnectedSourceNodes, selectConnectedTargetNodes } from "../store/canvasGraphIndex";
 import { ActionMenuItem } from "./ui/action-menu-item";
 import { IconButton } from "./ui/icon-button";
 import { Icon } from "./ui/icon";
@@ -322,36 +323,25 @@ function TaskNodeComponent({ id, data, selected }: TaskNodeProps): ReactElement 
   const nodeIsRunning = isRunning || (isGenericPrompt && data.genericPromptStatus === "generating");
   const isSeedanceGeneration = data.nodeKind === "seedance-generation";
   const hasBody = bodyDraft.trim().length > 0;
-  const hasParent = useScatterStore((state) =>
-    state.edges.some((edge) => edge.target === id && state.nodes.some((node) => node.id === edge.source))
-  );
-  const hasChild = useScatterStore((state) =>
-    state.edges.some((edge) => edge.source === id && state.nodes.some((node) => node.id === edge.target))
-  );
+  const hasParent = useScatterStore((state) => selectConnectedSourceNodes(state.nodes, state.edges, id).length > 0);
+  const hasChild = useScatterStore((state) => selectConnectedTargetNodes(state.nodes, state.edges, id).length > 0);
   const canAcceptMediaReferences = !isPlainTextTask && (isGenericPrompt || isSeedanceGeneration);
   const [referencesExpanded, setReferencesExpanded] = useState(true);
   const pendingInsertAliasRef = useRef<string | null>(null);
 
   const connectedMediaNodes = useScatterStore(useShallow((state) =>
-    state.edges
-      .filter((edge) => edge.target === id && !edge.targetHandle)
-      .map((edge) => state.nodes.find((node) => node.id === edge.source))
-      .filter((node): node is ScatterNode =>
-        Boolean(node && (node.data.nodeKind === "image-reference" || node.data.nodeKind === "video-reference"))
-      )
+    selectConnectedSourceNodes(state.nodes, state.edges, id, false)
+      .filter((node) => node.data.nodeKind === "image-reference" || node.data.nodeKind === "video-reference")
   ));
   const referenceAssignments = data.referenceAssignments ?? {};
   const sortedReferenceMedia = [...connectedMediaNodes]
     .map((node, index) => ({ node, order: referenceAssignments[node.id]?.order ?? index }))
     .sort((a, b) => a.order - b.order);
   const hasReferences = sortedReferenceMedia.length > 0;
-  const upstreamPrompt = useScatterStore((state) => {
-    const edge = state.edges.find((item) => {
-      if (item.target !== id || item.targetHandle) return false;
-      return state.nodes.some((node) => node.id === item.source && node.data.nodeKind === "generic-prompt");
-    });
-    return edge ? state.nodes.find((node) => node.id === edge.source) ?? null : null;
-  });
+  const upstreamPrompt = useScatterStore((state) =>
+    selectConnectedSourceNodes(state.nodes, state.edges, id, false)
+      .find((node) => node.data.nodeKind === "generic-prompt") ?? null
+  );
   const upstreamPromptText = upstreamPrompt?.data.genericPromptText?.trim() || "";
   const canRunNode = hasBody || hasReferences || Boolean(upstreamPromptText);
 

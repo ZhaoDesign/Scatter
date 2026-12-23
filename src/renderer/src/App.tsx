@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactElement } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import * as RadixDropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
   Background,
+  BackgroundVariant,
+  MiniMap,
   ReactFlow,
   type Connection,
   type Edge,
@@ -14,6 +16,7 @@ import {
   type OnNodeDrag,
   type OnConnectEnd,
   type OnConnectStart,
+  type OnMoveEnd,
   type OnReconnect,
   type OnMove,
   PanOnScrollMode,
@@ -36,6 +39,7 @@ import type {
   Attachment,
   AttachmentInput,
   CanvasGroup,
+  CanvasGroupToolboxSummary,
   CanvasGroupAppearance,
   CanvasGroupLayout,
   LanguagePreference,
@@ -98,9 +102,7 @@ import {
 } from "./domain/canvasGrouping";
 import { achievements, type AchievementDefinition } from "./lib/achievements";
 import { AchievementToast } from "./components/AchievementToast";
-import { AchievementsWall } from "./components/AchievementsWall";
 import { HistoryDialog } from "./components/HistoryDialog";
-import { ResultsLibrary } from "./components/ResultsLibrary";
 import { VigglePresetsDialog } from "./components/VigglePresetsDialog";
 import { XyqToolbar } from "./components/XyqToolbar";
 import { generationNodeConfig } from "./lib/generatedResults";
@@ -115,8 +117,6 @@ import { GitHubCanvasDialog } from "./components/GitHubCanvasDialog";
 import { Topbar } from "./components/Topbar";
 import { RightDrawer } from "./components/RightDrawer";
 import { MediaPicker } from "./components/MediaPicker";
-import { MultitrackEditor } from "./components/timeline/MultitrackEditor";
-import { DirectorDesk } from "./components/directorDesk/DirectorDesk";
 import { useDirectorDeskStore } from "./lib/directorDeskStore";
 import { TaskNode, setTaskNodeActions } from "./components/TaskNode";
 import { DropdownMenu, DropdownMenuItem } from "./components/ui/dropdown-menu";
@@ -127,6 +127,7 @@ import { Toast, ToastViewport } from "./components/ui/toast";
 import { CanvasGroupLayoutControls } from "./components/CanvasGroupLayoutControls";
 import { CanvasGroupInspector } from "./components/CanvasGroupInspector";
 import { CanvasGroupToolboxDialog } from "./components/CanvasGroupToolboxDialog";
+import { CanvasToolboxDialog } from "./components/CanvasToolboxDialog";
 import { useScatterStore } from "./store/scatterStore";
 import { createWorkflowNode, isPixverseGenerationKind } from "./domain/seedanceWorkflow";
 import { suggestBatchPositions, suggestNodePosition } from "./domain/nodePlacement";
@@ -156,6 +157,11 @@ import { filterMediaFiles, type MediaAccept } from "./components/nodeRuntimeActi
 import startupBulbImage from "./assets/startup-bulb.jpg";
 import "@xyflow/react/dist/style.css";
 import "./styles/app.css";
+
+const AchievementsWall = lazy(() => import("./components/AchievementsWall").then((module) => ({ default: module.AchievementsWall })));
+const ResultsLibrary = lazy(() => import("./components/ResultsLibrary").then((module) => ({ default: module.ResultsLibrary })));
+const MultitrackEditor = lazy(() => import("./components/timeline/MultitrackEditor").then((module) => ({ default: module.MultitrackEditor })));
+const DirectorDesk = lazy(() => import("./components/directorDesk/DirectorDesk").then((module) => ({ default: module.DirectorDesk })));
 
 const nodeTypes = { task: TaskNode } satisfies NodeTypes;
 const edgeTypes = { scatter: ScatterFlowEdge } satisfies EdgeTypes;
@@ -208,6 +214,31 @@ type MeasuredScatterNode = ScatterNode & { measured?: { width?: number; height?:
 type AppView = "canvas" | "achievements" | "results";
 type QuickCreateKind = WorkflowNodeKind;
 type CanvasTool = "select" | "pan" | "section";
+
+interface CanvasToolPreferences {
+  hideEdges: boolean;
+  showRoleScene: boolean;
+  showMinimap: boolean;
+  snapToGrid: boolean;
+  touchpadMode: boolean;
+}
+
+const DEFAULT_CANVAS_TOOL_PREFERENCES: CanvasToolPreferences = {
+  hideEdges: false,
+  showRoleScene: false,
+  showMinimap: false,
+  snapToGrid: true,
+  touchpadMode: true
+};
+
+function readCanvasToolPreferences(): CanvasToolPreferences {
+  try {
+    const saved = localStorage.getItem("scatter.canvas-tool-preferences");
+    return saved ? { ...DEFAULT_CANVAS_TOOL_PREFERENCES, ...JSON.parse(saved) } : DEFAULT_CANVAS_TOOL_PREFERENCES;
+  } catch {
+    return DEFAULT_CANVAS_TOOL_PREFERENCES;
+  }
+}
 type GroupResizeHandle = "n" | "ne" | "e" | "se" | "s" | "sw" | "w" | "nw";
 type ConnectedNodeSide = "left" | "right";
 type CanvasGroupExecutionState = {
@@ -1252,28 +1283,49 @@ function App(): ReactElement {
     []
   );
 
+  const depthOutputNodeKey = useMemo(() => nodes
+    .filter((node) => node.data.nodeKind === "depth-conversion"
+      || node.data.nodeKind === "image-reference"
+      || node.data.nodeKind === "video-reference")
+    .map((node) => `${node.id}\u0000${node.data.nodeKind}\u0000${node.data.depthOutputNodeId || ""}`)
+    .join("\u0001"), [nodes]);
+  const depthOutputEdgeKey = useMemo(() => edges
+    .map((edge) => `${edge.source}\u0000${edge.target}`)
+    .join("\u0001"), [edges]);
+
   useEffect(() => {
-    const existingPairs = new Set(edges.map((edge) => `${edge.source}\u0000${edge.target}`));
-    const restoredEdges = nodes.flatMap((node) => {
+    const current = useScatterStore.getState();
+    const currentNodes = current.nodes;
+    const currentEdges = current.edges;
+    const nodesById = new Map(currentNodes.map((node) => [node.id, node]));
+    const mediaOutputIds = new Set(currentNodes
+      .filter((node) => node.data.nodeKind === "image-reference" || node.data.nodeKind === "video-reference")
+      .map((node) => node.id));
+    const outgoingTargetsByNode = new Map<string, string[]>();
+    const existingPairs = new Set<string>();
+    for (const edge of currentEdges) {
+      existingPairs.add(`${edge.source}\u0000${edge.target}`);
+      const targets = outgoingTargetsByNode.get(edge.source);
+      if (targets) targets.push(edge.target);
+      else outgoingTargetsByNode.set(edge.source, [edge.target]);
+    }
+
+    const restoredEdges = currentNodes.flatMap((node) => {
       if (node.data.nodeKind !== "depth-conversion" || !node.data.depthOutputNodeId) return [];
       const outputId = node.data.depthOutputNodeId;
-      const outputNode = nodes.find((candidate) => candidate.id === outputId
-        && (candidate.data.nodeKind === "image-reference" || candidate.data.nodeKind === "video-reference"));
-      if (!outputNode) return [];
-      const hasOtherOutput = edges.some((edge) => edge.source === node.id
-        && edge.target !== outputId
-        && nodes.some((candidate) => candidate.id === edge.target
-          && (candidate.data.nodeKind === "image-reference" || candidate.data.nodeKind === "video-reference")));
+      const outputNode = nodesById.get(outputId);
+      if (!outputNode || (outputNode.data.nodeKind !== "image-reference" && outputNode.data.nodeKind !== "video-reference")) return [];
+      const hasOtherOutput = (outgoingTargetsByNode.get(node.id) || []).some((targetId) => targetId !== outputId && mediaOutputIds.has(targetId));
       const pair = `${node.id}\u0000${outputId}`;
       if (hasOtherOutput || existingPairs.has(pair)) return [];
       existingPairs.add(pair);
       return [{ id: nanoid(), source: node.id, target: outputId }];
     });
     if (restoredEdges.length) {
-      const nextEdges = [...edges, ...restoredEdges];
-      commitCanvasChange({ nodes: normalizeReferenceNodes(nodes, nextEdges), edges: nextEdges });
+      const nextEdges = [...currentEdges, ...restoredEdges];
+      commitCanvasChange({ nodes: normalizeReferenceNodes(currentNodes, nextEdges), edges: nextEdges });
     }
-  }, [commitCanvasChange, edges, nodes, normalizeReferenceNodes]);
+  }, [commitCanvasChange, depthOutputEdgeKey, depthOutputNodeKey, normalizeReferenceNodes]);
 
   const [recentProjects, setRecentProjects] = useState<ScatterProjectInfo[]>([]);
   const [achievementState, setAchievementState] = useState<AchievementState>(() => ({
@@ -1295,6 +1347,7 @@ function App(): ReactElement {
   const [searchOpen, setSearchOpen] = useState(false);
   const [mediaPickerTargetNodeId, setMediaPickerTargetNodeId] = useState<string | null>(null);
   const [timelineEditorNodeId, setTimelineEditorNodeId] = useState<string | null>(null);
+  const [canvasNodeReturnId, setCanvasNodeReturnId] = useState<string | null>(null);
   const [viggleRunFeedback, setViggleRunFeedback] = useState<{ tone: "loading" | "positive" | "negative"; message: string } | null>(null);
   const [canvasTitleEditing, setCanvasTitleEditing] = useState(false);
   const [canvasTitleDraft, setCanvasTitleDraft] = useState("");
@@ -1325,9 +1378,12 @@ function App(): ReactElement {
   const [connectionPreview, setConnectionPreview] = useState<ConnectionHoverTarget | null>(null);
   const [connectionNodePicker, setConnectionNodePicker] = useState<ConnectionNodePickerState | null>(null);
   const [canvasTool, setCanvasTool] = useState<CanvasTool>("select");
+  const [canvasToolPreferences, setCanvasToolPreferences] = useState<CanvasToolPreferences>(readCanvasToolPreferences);
+  const [canvasListView, setCanvasListView] = useState(false);
   const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
   const [groupExecutionStates, setGroupExecutionStates] = useState<Record<string, CanvasGroupExecutionState>>({});
   const [groupToolboxOpen, setGroupToolboxOpen] = useState(false);
+  const [canvasToolboxOpen, setCanvasToolboxOpen] = useState(false);
   const [groupToolboxTargetId, setGroupToolboxTargetId] = useState<string | null>(null);
   const groupCancelRequestedRef = useRef(new Set<string>());
   const groupActiveNodeIds = useMemo(() => new Set(Object.values(groupExecutionStates)
@@ -1345,7 +1401,25 @@ function App(): ReactElement {
   const [shiftSelectionActive, setShiftSelectionActive] = useState(false);
   const [pendingQuickNodeKind, setPendingQuickNodeKind] = useState<QuickCreateKind | null>(null);
   const [viewportZoom, setViewportZoom] = useState(1);
-  const [canvasViewport, setCanvasViewport] = useState<{ x: number; y: number; zoom: number }>({ x: 0, y: 0, zoom: 1 });
+  const [canvasViewport, setCanvasViewportState] = useState<{ x: number; y: number; zoom: number }>({ x: 0, y: 0, zoom: 1 });
+  const canvasViewportRef = useRef(canvasViewport);
+  const canvasShellRef = useRef<HTMLDivElement | null>(null);
+  const zoomPercentLabelRef = useRef<HTMLSpanElement | null>(null);
+  const selectionToolbarRef = useRef<HTMLDivElement | null>(null);
+  const viewportMoveActiveRef = useRef(false);
+  const syncCanvasViewportStyle = useCallback((viewport: { x: number; y: number; zoom: number }): void => {
+    const element = canvasShellRef.current;
+    if (!element) return;
+    element.style.setProperty("--canvas-viewport-x", `${viewport.x}px`);
+    element.style.setProperty("--canvas-viewport-y", `${viewport.y}px`);
+    element.style.setProperty("--canvas-viewport-zoom", String(viewport.zoom));
+    element.style.setProperty("--canvas-viewport-inverse-zoom", String(1 / Math.max(viewport.zoom, 0.01)));
+  }, []);
+  const setCanvasViewport = useCallback((viewport: { x: number; y: number; zoom: number }): void => {
+    canvasViewportRef.current = viewport;
+    setCanvasViewportState(viewport);
+    syncCanvasViewportStyle(viewport);
+  }, [syncCanvasViewportStyle]);
   const [canvasRevealActive, setCanvasRevealActive] = useState(false);
   const windowSearchParams = new URLSearchParams(window.location.search);
   const isSplashWindow = windowSearchParams.get("window") === "splash";
@@ -1357,8 +1431,6 @@ function App(): ReactElement {
   const saveFirstChangeAtRef = useRef<number | null>(null);
   const historyPreviewRequestRef = useRef(0);
   const historyPreviewActiveRef = useRef(false);
-  const canvasViewportRef = useRef(canvasViewport);
-  canvasViewportRef.current = canvasViewport;
   const latestDocumentSnapshotRef = useRef<CanvasDocumentSnapshot | null>(null);
   latestDocumentSnapshotRef.current = project ? {
     identity: projectCanvasIdentity(project),
@@ -1369,7 +1441,7 @@ function App(): ReactElement {
     groups,
     executionMode: scatterDocument?.executionMode,
     modelLibrary,
-    viewport: canvasViewport
+    viewport: canvasViewportRef.current
   } : null;
   const loadedProjectIdentityRef = useRef<string | null>(null);
   const skipNextAutosaveIdentityRef = useRef<string | null>(null);
@@ -1383,7 +1455,6 @@ function App(): ReactElement {
   const focusedReplicationDemoPathsRef = useRef(new Set<string>());
   const focusingReplicationDemoInstancesRef = useRef(new Map<string, ReactFlowInstance>());
   const replicationDemoViewportsRef = useRef(new Map<string, { x: number; y: number; zoom: number }>());
-  const canvasShellRef = useRef<HTMLDivElement | null>(null);
   const [canvasOverlayHost, setCanvasOverlayHost] = useState<HTMLDivElement | null>(null);
   const setCanvasShellElement = useCallback((element: HTMLDivElement | null) => {
     canvasShellRef.current = element;
@@ -1414,6 +1485,14 @@ function App(): ReactElement {
   const accessibilityPromptDismissedRef = useRef(false);
   const [taskRunModeOverride, setTaskRunModeOverride] = useState<{ nodeId: string; mode: RunMode } | null>(null);
   const t = useMemo(() => createTranslator(language), [language]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("scatter.canvas-tool-preferences", JSON.stringify(canvasToolPreferences));
+    } catch {
+      // Canvas controls remain usable when browser storage is unavailable.
+    }
+  }, [canvasToolPreferences]);
 
   useEffect(() => {
     if (!project || !scatterDocument) return;
@@ -1632,7 +1711,8 @@ function App(): ReactElement {
         const insetLeft = Math.max(0, Math.min(size.width, left - node.position.x));
         style = { ...baseNode.style, clipPath: `inset(${insetTop}px ${insetRight}px ${insetBottom}px ${insetLeft}px)` };
       }
-      const hidden = collapsedNodeIds.has(node.id);
+      const roleSceneAsset = node.data.canvasAssetCategory === "role" || node.data.canvasAssetCategory === "scene";
+      const hidden = collapsedNodeIds.has(node.id) || (roleSceneAsset && !canvasToolPreferences.showRoleScene);
       const selected = historyPreviewActive || hidden ? false : node.selected;
       const className = [(node as ScatterNode & { className?: string }).className, tracedEndpointIds.has(node.id) ? "is-link-trace-endpoint" : "", groupActiveNodeIds.has(node.id) ? "is-group-run-current" : ""].filter(Boolean).join(" ");
       const signature = JSON.stringify([selected, hidden, className, style ?? baseNode.style ?? null]);
@@ -1646,7 +1726,7 @@ function App(): ReactElement {
       flowNodeCacheRef.current = nextCache;
       return result as Node[];
     },
-    [clippingSections, collapsedNodeIds, displayNodes, groupActiveNodeIds, historyPreviewActive, tracedEndpointIds]
+    [canvasToolPreferences.showRoleScene, clippingSections, collapsedNodeIds, displayNodes, groupActiveNodeIds, historyPreviewActive, tracedEndpointIds]
   );
 
   const updateEdgeRoutePoints = useCallback((edgeId: string, routePoints: Array<{ x: number; y: number }>) => {
@@ -1716,6 +1796,7 @@ function App(): ReactElement {
     const renderedEdges = validEdges.map((edge) => ({
       ...edge,
       type: "scatter",
+      hidden: canvasToolPreferences.hideEdges,
       reconnectable: !historyPreviewActive,
       selectable: canSelectEdges,
       selected: canSelectEdges && selectedEdgeIds.includes(edge.id),
@@ -1739,6 +1820,7 @@ function App(): ReactElement {
         source: connectionPreview.sourceId,
         target: connectionPreview.targetId,
         type: "scatter",
+        hidden: canvasToolPreferences.hideEdges,
         selectable: false,
         data: {
           active: true
@@ -1747,7 +1829,7 @@ function App(): ReactElement {
     }
 
     return renderedEdges;
-  }, [collapsedNodeIds, connectionPreview, displayEdges, flowNodeIds, historyPreviewActive, hoveredNodeId, selectedEdgeIds, selectedNodeId, shiftSelectionActive, t, traceEdgeId, updateEdgeRoutePoints]);
+  }, [canvasToolPreferences.hideEdges, collapsedNodeIds, connectionPreview, displayEdges, flowNodeIds, historyPreviewActive, hoveredNodeId, selectedEdgeIds, selectedNodeId, shiftSelectionActive, t, traceEdgeId, updateEdgeRoutePoints]);
 
   useEffect(() => {
     if ((drawer === "markdown" || drawer === "node") && !selectedNode) {
@@ -2635,7 +2717,7 @@ function App(): ReactElement {
     };
   }, []);
 
-  const addNode = useCallback((kind: WorkflowNodeKind = "task", targetGroupId?: string) => {
+  const addNode = useCallback((kind: WorkflowNodeKind = "task", targetGroupId?: string, canvasAssetCategory?: "role" | "scene") => {
     if (!project || !isCanvasView) return;
     const targetGroup = targetGroupId ? groups.find((group) => group.id === targetGroupId) : undefined;
     if (targetGroupId && !targetGroup) return;
@@ -2678,9 +2760,22 @@ function App(): ReactElement {
       "multitrack-editor": t("workflow.multitrackEditorNode"),
       "director-desk": t("workflow.directorDeskNode")
     };
-    const node = kind === "task"
+    const createdNode = kind === "task"
       ? emptyNode(preferred, nodes, t)
       : createWorkflowNode(kind, preferred, titles[kind] || kind);
+    const node = canvasAssetCategory
+      ? {
+          ...createdNode,
+          data: {
+            ...createdNode.data,
+            title: t(canvasAssetCategory === "role" ? "canvas.roleAssetNode" : "canvas.sceneAssetNode"),
+            canvasAssetCategory
+          }
+        }
+      : createdNode;
+    if (canvasAssetCategory) {
+      setCanvasToolPreferences((current) => ({ ...current, showRoleScene: true }));
+    }
     if (targetGroupBounds && targetGroup) {
       const size = nodeBounds(node);
       const obstacles = nodes.map((item) => ({ x: item.position.x, y: item.position.y, ...nodeBounds(item) }));
@@ -2779,6 +2874,73 @@ function App(): ReactElement {
     setSelectedNodeId(node.id);
     if (targetGroup) setStatus(t("canvas.groupNodeAdded"));
   }, [commitCanvasChange, getVisibleCanvasCenterPosition, groups, isCanvasView, modelCallDefaultBaseUrl, modelCallDefaultModel, modelCallDefaultProvider, nodes, project, selectedNode, setSelectedNodeId, setStatus, t]);
+
+  const applyCanvasToolboxPreset = useCallback((presetId: string): void => {
+    if (!project || !isCanvasView) return;
+    const presets: Record<string, { title: string; role?: "role" | "scene"; prompt: string }> = {
+      outfit: {
+        title: t("canvas.toolboxPresetOutfit"),
+        role: "role",
+        prompt: "基于连接的角色参考图保留人物身份、五官、发型和体型，仅调整服装。请补充目标服装、材质和颜色；没有明确要求的外观保持不变。"
+      },
+      "multi-camera": {
+        title: t("canvas.toolboxPresetMultiCamera"),
+        role: "scene",
+        prompt: "以连接的场景参考为依据，围绕同一空间设计多个机位，保持场景布局、主要道具和光线方向连续。请补充需要的景别与机位。"
+      },
+      "partial-redraw": {
+        title: t("canvas.toolboxPresetPartialRedraw"),
+        prompt: "只重绘用户指定的局部区域，画面其余部分的主体、构图、颜色、光线与细节保持不变。请描述要修改的区域及目标效果。"
+      },
+      atmosphere: {
+        title: t("canvas.toolboxPresetAtmosphere"),
+        role: "scene",
+        prompt: "保留连接场景的构图、建筑、物体位置与空间结构，只调整场景氛围、天气、时间和色彩。请描述希望呈现的氛围。"
+      },
+      "multi-view": {
+        title: t("canvas.toolboxPresetMultiView"),
+        role: "role",
+        prompt: "严格沿用连接的角色参考，生成同一角色的正面、侧面和背面全身视图，保持身份、服装、尺度一致，背景简洁统一。"
+      },
+      upscale: {
+        title: t("canvas.toolboxPresetUpscale"),
+        prompt: "提升连接图像的清晰度与细节，保留人物、构图、颜色、光线和所有现有内容，不新增或移除任何元素。"
+      }
+    };
+    const preset = presets[presetId];
+    if (!preset) return;
+
+    const current = useScatterStore.getState();
+    const center = getVisibleCanvasCenterPosition();
+    const reference = createWorkflowNode("image-reference", { x: center.x - 820, y: center.y - 80 }, t("canvas.toolboxReferenceImage"));
+    if (preset.role) reference.data.canvasAssetCategory = preset.role;
+    const prompt = createWorkflowNode("generic-prompt", { x: center.x - 820, y: center.y + 310 }, t("canvas.toolboxPrompt"));
+    prompt.data = { ...prompt.data, genericPromptText: preset.prompt, body: preset.prompt };
+    const generation = createWorkflowNode("image-generation", { x: center.x, y: center.y + 40 }, preset.title);
+
+    const placedNodes: ScatterNode[] = [];
+    for (const [node, preferred] of [
+      [reference, { x: center.x - 820, y: center.y - 80 }],
+      [prompt, { x: center.x - 820, y: center.y + 310 }],
+      [generation, { x: center.x, y: center.y + 40 }]
+    ] as Array<[ScatterNode, FlowPosition]>) {
+      node.position = findOpenPositionNear(preferred, [...current.nodes, ...placedNodes], nodeBounds(node));
+      placedNodes.push(node);
+    }
+    const nextNodes = [
+      ...current.nodes.map((node) => ({ ...node, selected: false })),
+      ...placedNodes.map((node) => ({ ...node, selected: node.id === generation.id }))
+    ];
+    const nextEdges: ScatterEdge[] = [
+      ...current.edges,
+      { id: nanoid(), source: reference.id, target: generation.id },
+      { id: nanoid(), source: prompt.id, target: generation.id }
+    ];
+    commitCanvasChange({ nodes: nextNodes, edges: nextEdges });
+    if (preset.role) setCanvasToolPreferences((preferences) => ({ ...preferences, showRoleScene: true }));
+    setSelectedNodeId(generation.id);
+    setStatus(t("canvas.toolboxPresetAdded"));
+  }, [commitCanvasChange, getVisibleCanvasCenterPosition, isCanvasView, project, setSelectedNodeId, setStatus, t]);
 
   const addReplicationAnalysis = useCallback((mode: ReplicationMode) => {
     if (!project || !isCanvasView) return;
@@ -7606,6 +7768,22 @@ function App(): ReactElement {
     setStatus(t("canvas.toolboxSaved"));
   }, [groupToolboxTargetId, setStatus, t]);
 
+  const saveSelectedNodesToToolbox = useCallback(async (name: string): Promise<CanvasGroupToolboxSummary[]> => {
+    const current = useScatterStore.getState();
+    const selectedNodes = current.nodes.filter((node) => Boolean(node.selected));
+    if (!current.project || !selectedNodes.length) throw new Error(t("canvas.toolboxSaveSelectionUnavailable"));
+    const selectedIds = new Set(selectedNodes.map((node) => node.id));
+    const entries = await window.scatter.saveCanvasGroupToolboxTemplate({
+      projectPath: current.project.path,
+      name,
+      nodes: selectedNodes,
+      edges: current.edges.filter((edge) => selectedIds.has(edge.source) && selectedIds.has(edge.target)),
+      groups: []
+    });
+    setStatus(t("canvas.toolboxSaved"));
+    return entries;
+  }, [setStatus, t]);
+
   const insertGroupFromToolbox = useCallback(async (templateId: string): Promise<void> => {
     const current = useScatterStore.getState();
     if (!current.project) throw new Error(t("canvas.toolboxInsertFailed"));
@@ -7629,14 +7807,23 @@ function App(): ReactElement {
     );
     const placed = instantiateCanvasGroupTemplate(template, origin, () => nanoid());
     const root = placed.groups.find((group) => !group.parentGroupId);
-    if (!root) throw new Error(t("canvas.toolboxInsertFailed"));
+    const selectedNodeIdAfterInsert = placed.nodes.at(-1)?.id ?? null;
+    const insertedNodes = placed.nodes.map((node) => ({
+      ...node,
+      selected: root ? false : node.id === selectedNodeIdAfterInsert
+    }));
     commitCanvasChange({
-      nodes: [...current.nodes, ...placed.nodes],
+      nodes: [...current.nodes.map((node) => ({ ...node, selected: false })), ...insertedNodes],
       edges: [...current.edges, ...placed.edges],
       groups: [...current.groups, ...placed.groups]
     });
-    setSelectedNodeId(null);
-    setSelectedGroupId(root.id);
+    if (root) {
+      setSelectedNodeId(null);
+      setSelectedGroupId(root.id);
+    } else {
+      setSelectedGroupId(null);
+      setSelectedNodeId(selectedNodeIdAfterInsert);
+    }
     setStatus(t("canvas.toolboxInserted"));
   }, [commitCanvasChange, getVisibleCanvasCenterPosition, setSelectedGroupId, setSelectedNodeId, setStatus, t]);
 
@@ -8090,6 +8277,24 @@ function App(): ReactElement {
     [commitCanvasChange, edges, nodes, normalizeReferenceNodes]
   );
 
+  const focusCanvasNodeInView = useCallback((nodeId: string): void => {
+    const current = useScatterStore.getState();
+    const target = current.nodes.find((node) => node.id === nodeId);
+    if (!target) return;
+    setSelectedGroupId(null);
+    setSelectedGroupIds([]);
+    setSelectedEdgeIds([]);
+    setSelectedNodeId(nodeId);
+    replaceCanvasLive({ nodes: current.nodes.map((node) => ({ ...node, selected: node.id === nodeId })) });
+    const bounds = nodeBounds(target);
+    window.requestAnimationFrame(() => {
+      void flowInstanceRef.current?.setCenter(target.position.x + bounds.width / 2, target.position.y + bounds.height / 2, {
+        duration: 240,
+        zoom: canvasViewportRef.current.zoom
+      });
+    });
+  }, [replaceCanvasLive, setSelectedEdgeIds, setSelectedGroupId, setSelectedGroupIds, setSelectedNodeId]);
+
   useEffect(() => {
     setTaskNodeActions({
       updateNodeData,
@@ -8109,6 +8314,51 @@ function App(): ReactElement {
       createVideoInputForVideoProcessing,
       createMediaInputForFirstFrameReplace,
       duplicateNode,
+      copyNodeToClipboard: (nodeId) => {
+        if (!project) return;
+        const source = useScatterStore.getState().nodes.find((node) => node.id === nodeId);
+        if (!source) return;
+        canvasNodesClipboardRef.current = {
+          projectPath: project.path,
+          nodes: [cloneCanvasNode(source)],
+          edges: [],
+          groups: []
+        };
+        canvasClipboardPasteCountRef.current = 0;
+      },
+      addNodeToAssets: (nodeId, category) => {
+        const source = useScatterStore.getState().nodes.find((node) => node.id === nodeId);
+        if (!source) return;
+        const attachments = source.data.attachments.filter((attachment) => attachment.kind === "image" || attachment.kind === "video");
+        if (!attachments.length) return;
+        setModelLibrary((current) => {
+          const knownAttachmentIds = new Set(current.map((item) => item.attachmentId));
+          const categoryTag = category ? `${category}-asset` : null;
+          const updatedCurrent = categoryTag
+            ? current.map((item) => attachments.some((attachment) => attachment.id === item.attachmentId) && !item.tags.includes(categoryTag)
+              ? { ...item, tags: [...item.tags, categoryTag] }
+              : item)
+            : current;
+          const additions: ModelLibraryItem[] = attachments.filter((attachment) => !knownAttachmentIds.has(attachment.id)).map((attachment) => ({
+            id: nanoid(),
+            name: attachment.originalName,
+            tags: [...new Set([...(attachment.eagleTags || []), ...(category ? [`${category}-asset`] : [])])],
+            source: attachment.source === "generated" ? "generated" : "upload",
+            attachmentId: attachment.id,
+            storedPath: attachment.storedPath,
+            relativePath: attachment.relativePath,
+            fileUrl: attachment.fileUrl,
+            ...(attachment.remoteUrl ? { remoteUrl: attachment.remoteUrl } : {}),
+            ...(attachment.remoteProvider ? { remoteProvider: attachment.remoteProvider } : {}),
+            ...(attachment.remoteAssetId ? { remoteAssetId: attachment.remoteAssetId } : {}),
+            originalName: attachment.originalName,
+            mime: attachment.mime,
+            size: attachment.size,
+            createdAt: new Date().toISOString()
+          }));
+          return additions.length ? [...updatedCurrent, ...additions] : updatedCurrent;
+        });
+      },
       deleteNode,
       runNode: (nodeId, mode, promptOutputPath) => runWithGenerationHistory(nodeId, () => runNode(nodeId, mode, promptOutputPath)),
       runPromptNode: (nodeId) => runWithGenerationHistory(nodeId, () => runPromptNode(nodeId)),
@@ -8127,22 +8377,10 @@ function App(): ReactElement {
       runViggleSwapDemo2: (nodeId) => runWithGenerationHistory(nodeId, () => runViggleSwapDemo2(nodeId)),
       stopViggleSwapDemo,
       restoreAndRetryGeneration,
-      selectCanvasNode: (nodeId) => {
-        const current = useScatterStore.getState();
-        const target = current.nodes.find((node) => node.id === nodeId);
-        if (!target) return;
-        setSelectedGroupId(null);
-        setSelectedGroupIds([]);
-        setSelectedEdgeIds([]);
-        setSelectedNodeId(nodeId);
-        replaceCanvasLive({ nodes: current.nodes.map((node) => ({ ...node, selected: node.id === nodeId })) });
-        const bounds = nodeBounds(target);
-        window.requestAnimationFrame(() => {
-          void flowInstanceRef.current?.setCenter(target.position.x + bounds.width / 2, target.position.y + bounds.height / 2, {
-            duration: 240,
-            zoom: canvasViewportRef.current.zoom
-          });
-        });
+      selectCanvasNode: focusCanvasNodeInView,
+      navigateToCanvasNode: (nodeId, returnNodeId) => {
+        setCanvasNodeReturnId(returnNodeId);
+        focusCanvasNodeInView(nodeId);
       },
       openNodeDetail: (nodeId: string) => { setSelectedNodeId(nodeId); setDrawer("node"); },
       openTimelineEditor: (nodeId: string) => { beginHistoryTransaction(); setTimelineEditorNodeId(nodeId); },
@@ -8159,7 +8397,7 @@ function App(): ReactElement {
       reorderReferences,
       unlinkReference
     });
-  }, [addFilesToNode, addViggleMaterialsForNode, beginHistoryTransaction, chooseFilesForNode, chooseViggleMaterialsForNode, commitHistoryTransaction, createConnectedNode, createMediaInputForFirstFrameReplace, createVideoInputForFrameExtraction, createVideoInputForVideoProcessing, deleteNode, duplicateNode, moveReference, nodeBounds, openMediaPickerForNode, reorderReferences, removeAttachment, replaceCanvasLive, replaceFilesForNode, restoreAndRetryGeneration, runDepthConversion, runVideoFrameExtraction, runAudioExtraction, runVideoProcessing, runVideoFirstFrameReplace, runNode, runPromptNode, runModelCallNode, runReplicationNode, runPixverseGeneration, runViggleRemake, runViggleImageGeneration, runWithGenerationHistory, stopViggleImageGeneration, runViggleSwapDemo, runViggleSwapDemo2, stopViggleSwapDemo, setDrawer, setSelectedEdgeIds, setSelectedGroupId, setSelectedGroupIds, setSelectedNodeId, setVideoAudioEnabled, unlinkReference, updateNodeData, updateReferenceAlias, updateReferencePurpose, updateReferenceRole, updateReplicationScope]);
+  }, [addFilesToNode, addViggleMaterialsForNode, beginHistoryTransaction, chooseFilesForNode, chooseViggleMaterialsForNode, commitHistoryTransaction, createConnectedNode, createMediaInputForFirstFrameReplace, createVideoInputForFrameExtraction, createVideoInputForVideoProcessing, deleteNode, duplicateNode, focusCanvasNodeInView, project, moveReference, nodeBounds, openMediaPickerForNode, reorderReferences, removeAttachment, replaceCanvasLive, replaceFilesForNode, restoreAndRetryGeneration, runDepthConversion, runVideoFrameExtraction, runAudioExtraction, runVideoProcessing, runVideoFirstFrameReplace, runNode, runPromptNode, runModelCallNode, runReplicationNode, runPixverseGeneration, runViggleRemake, runViggleImageGeneration, runWithGenerationHistory, stopViggleImageGeneration, runViggleSwapDemo, runViggleSwapDemo2, stopViggleSwapDemo, setDrawer, setSelectedEdgeIds, setSelectedGroupId, setSelectedGroupIds, setSelectedNodeId, setVideoAudioEnabled, unlinkReference, updateNodeData, updateReferenceAlias, updateReferencePurpose, updateReferenceRole, updateReplicationScope]);
 
   const onNodesChange = useCallback(
     (changes: NodeChange<ScatterNode>[]) => {
@@ -9284,20 +9522,110 @@ function App(): ReactElement {
     setDrawer("node");
   }, [drawer, isCanvasView, selectedNodeId, selectedNodeKind, setDrawer]);
 
-  const fitCanvas = useCallback(() => {
+  const resetCanvas = useCallback(() => {
     if (!isCanvasView) return;
-    flowInstanceRef.current?.fitView({ padding: 0.24 });
+    void flowInstanceRef.current?.fitView({ padding: 0.24, duration: 180 });
   }, [isCanvasView]);
 
+  const toggleCanvasToolPreference = useCallback((key: keyof CanvasToolPreferences) => {
+    setCanvasToolPreferences((current) => ({ ...current, [key]: !current[key] }));
+  }, []);
+
+  const arrangeCanvas = useCallback(() => {
+    if (historyPreviewActive || nodes.length < 2) return;
+    const groupedNodeIds = new Set(groups.flatMap((group) => group.nodeIds));
+    const arrangeableNodes = nodes.filter((node) => !groupedNodeIds.has(node.id));
+    if (arrangeableNodes.length < 2) return;
+
+    const nodeIds = new Set(arrangeableNodes.map((node) => node.id));
+    const outgoing = new Map<string, string[]>();
+    const inDegree = new Map(arrangeableNodes.map((node) => [node.id, 0]));
+    for (const edge of edges) {
+      if (!nodeIds.has(edge.source) || !nodeIds.has(edge.target)) continue;
+      outgoing.set(edge.source, [...(outgoing.get(edge.source) || []), edge.target]);
+      inDegree.set(edge.target, (inDegree.get(edge.target) || 0) + 1);
+    }
+
+    const rank = new Map(arrangeableNodes.map((node) => [node.id, 0]));
+    const queue = arrangeableNodes.filter((node) => inDegree.get(node.id) === 0).map((node) => node.id);
+    const visited = new Set<string>();
+    while (queue.length) {
+      const sourceId = queue.shift()!;
+      if (visited.has(sourceId)) continue;
+      visited.add(sourceId);
+      for (const targetId of outgoing.get(sourceId) || []) {
+        rank.set(targetId, Math.max(rank.get(targetId) || 0, (rank.get(sourceId) || 0) + 1));
+        const nextDegree = (inDegree.get(targetId) || 0) - 1;
+        inDegree.set(targetId, nextDegree);
+        if (nextDegree === 0) queue.push(targetId);
+      }
+    }
+
+    const columns = new Map<number, ScatterNode[]>();
+    for (const node of arrangeableNodes) {
+      const column = rank.get(node.id) || 0;
+      columns.set(column, [...(columns.get(column) || []), node]);
+    }
+    const minX = Math.min(...arrangeableNodes.map((node) => node.position.x));
+    const minY = Math.min(...arrangeableNodes.map((node) => node.position.y));
+    const columnX = new Map<number, number>();
+    let nextX = minX;
+    for (const columnIndex of [...columns.keys()].sort((a, b) => a - b)) {
+      columnX.set(columnIndex, nextX);
+      const width = Math.max(...(columns.get(columnIndex) || []).map((node) => nodeBounds(node).width));
+      nextX += width + 120;
+    }
+
+    const arrangedPositions = new Map<string, FlowPosition>();
+    for (const columnIndex of [...columns.keys()].sort((a, b) => a - b)) {
+      const column = [...(columns.get(columnIndex) || [])].sort((a, b) => a.position.y - b.position.y || a.position.x - b.position.x);
+      let nextY = minY;
+      for (const node of column) {
+        arrangedPositions.set(node.id, { x: columnX.get(columnIndex) || minX, y: nextY });
+        nextY += nodeBounds(node).height + 72;
+      }
+    }
+
+    const nextNodes = nodes.map((node) => {
+      const position = arrangedPositions.get(node.id);
+      return position ? { ...node, position } : node;
+    });
+    commitCanvasChange({ nodes: nextNodes });
+    window.setTimeout(() => flowInstanceRef.current?.fitView({ padding: 0.18, duration: 420 }), 0);
+  }, [commitCanvasChange, edges, groups, historyPreviewActive, nodes]);
+
   const handleMove = useCallback<OnMove>((_event, viewport) => {
-    setViewportZoom(viewport.zoom);
+    syncCanvasViewportStyle(viewport);
+    if (zoomPercentLabelRef.current) zoomPercentLabelRef.current.textContent = `${Math.round(viewport.zoom * 100)}%`;
+    if (selectionToolbarRef.current) selectionToolbarRef.current.style.visibility = viewport.zoom >= 0.35 ? "visible" : "hidden";
     if (historyPreviewActive) {
-      setHistoryPreviewViewport(viewport);
       return;
     }
-    setCanvasViewport(viewport);
+    canvasViewportRef.current = viewport;
+    const snapshot = latestDocumentSnapshotRef.current;
+    if (snapshot) latestDocumentSnapshotRef.current = { ...snapshot, viewport };
+    if (!viewportMoveActiveRef.current) {
+      viewportMoveActiveRef.current = true;
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
     if (isReplicationDemo && replicationDemoProjectPath) replicationDemoViewportsRef.current.set(replicationDemoProjectPath, viewport);
-  }, [historyPreviewActive, isReplicationDemo, replicationDemoProjectPath]);
+  }, [historyPreviewActive, isReplicationDemo, replicationDemoProjectPath, syncCanvasViewportStyle]);
+
+  const handleMoveEnd = useCallback<OnMoveEnd>((_event, viewport) => {
+    syncCanvasViewportStyle(viewport);
+    if (zoomPercentLabelRef.current) zoomPercentLabelRef.current.textContent = `${Math.round(viewport.zoom * 100)}%`;
+    if (selectionToolbarRef.current) selectionToolbarRef.current.style.visibility = viewport.zoom >= 0.35 ? "visible" : "hidden";
+    if (historyPreviewActive) {
+      setHistoryPreviewViewport(viewport);
+      setViewportZoom(viewport.zoom);
+      return;
+    }
+    viewportMoveActiveRef.current = false;
+    if (isReplicationDemo && replicationDemoProjectPath) replicationDemoViewportsRef.current.set(replicationDemoProjectPath, viewport);
+    setCanvasViewport(viewport);
+    setViewportZoom(viewport.zoom);
+  }, [historyPreviewActive, isReplicationDemo, replicationDemoProjectPath, setCanvasViewport, syncCanvasViewportStyle]);
 
   const toggleTasksDrawer = useCallback(() => {
     if (!project || !isCanvasView) return;
@@ -9456,7 +9784,7 @@ function App(): ReactElement {
 
         if (project && !event.shiftKey && key === "0") {
           event.preventDefault();
-          fitCanvas();
+          resetCanvas();
           return;
         }
 
@@ -9549,7 +9877,7 @@ function App(): ReactElement {
     deleteSelectedEdges,
     deleteSelectedNodes,
     edges,
-    fitCanvas,
+    resetCanvas,
     groupSelection,
     historyPreviewActive,
     isCanvasView,
@@ -9745,14 +10073,20 @@ function App(): ReactElement {
           className={`workspace-content ${isCanvasView && drawer === "tasks" ? "has-right-sidebar" : ""}`}
         >
           {isAchievementsView ? (
-            <AchievementsWall achievementState={achievementState} />
+            <Suspense fallback={null}><AchievementsWall achievementState={achievementState} /></Suspense>
           ) : isResultsView && project ? (
-            <ResultsLibrary nodes={nodes} savedMedia={modelLibrary} onReuseNew={reuseResultNew} onReuseCurrent={reuseResultCurrent} />
+            <Suspense fallback={null}><ResultsLibrary nodes={nodes} savedMedia={modelLibrary} onReuseNew={reuseResultNew} onReuseCurrent={reuseResultCurrent} /></Suspense>
           ) : project ? (
             <>
               <div
                 className={`canvas-shell ${canvasRevealActive ? "is-revealing" : ""} ${isConnecting ? "is-connecting" : ""} ${connectionPreview ? "has-connection-preview" : ""} ${historyPreviewActive ? "is-history-preview" : ""}`}
                 ref={setCanvasShellElement}
+                style={{
+                  "--canvas-viewport-x": `${displayViewport.x}px`,
+                  "--canvas-viewport-y": `${displayViewport.y}px`,
+                  "--canvas-viewport-zoom": String(displayViewport.zoom),
+                  "--canvas-viewport-inverse-zoom": String(1 / Math.max(displayViewport.zoom, 0.01))
+                } as CSSProperties}
                 onAnimationEnd={(event) => {
                   if (event.animationName === "canvas-project-reveal") setCanvasRevealActive(false);
                 }}
@@ -9796,6 +10130,10 @@ function App(): ReactElement {
                         </strong>
                       </>
                     )}
+                    <div className="xyq-canvas-view-toggle" role="group" aria-label={t("canvas.viewMode")}>
+                      <button type="button" className={!canvasListView ? "is-active" : ""} aria-pressed={!canvasListView} onClick={() => setCanvasListView(false)}>{t("canvas.canvasView")}</button>
+                      <button type="button" className={canvasListView ? "is-active" : ""} aria-pressed={canvasListView} onClick={() => setCanvasListView(true)}>{t("canvas.listView")}</button>
+                    </div>
                   </div>
                   <div className="canvas-fixed-actions">
                     {historyPreview ? (
@@ -9854,6 +10192,13 @@ function App(): ReactElement {
                               </RadixDropdownMenu.Item>
                               <RadixDropdownMenu.Item
                                 className="workflow-node-menu-item"
+                                onSelect={() => window.requestAnimationFrame(() => setPresetsOpen(true))}
+                              >
+                                <Icon name="book-bookmark" size={16} />
+                                <span>{t("presets.title")}</span>
+                              </RadixDropdownMenu.Item>
+                              <RadixDropdownMenu.Item
+                                className="workflow-node-menu-item"
                                 disabled={!project}
                                 onSelect={() => window.requestAnimationFrame(() => setGithubCanvasDialogOpen(true))}
                               >
@@ -9900,12 +10245,11 @@ function App(): ReactElement {
                 <div
                   className="canvas-section-layer"
                   style={{
-                    transform: `translate(${displayViewport.x}px, ${displayViewport.y}px) scale(${displayViewport.zoom})`,
+                    transform: "translate(var(--canvas-viewport-x, 0px), var(--canvas-viewport-y, 0px)) scale(var(--canvas-viewport-zoom, 1))",
                     pointerEvents: historyPreviewActive ? "none" : undefined
                   }}
                 >
                   {renderedGroups.map((group) => {
-                    const inverseZoom = 1 / Math.max(displayViewport.zoom, 0.01);
                     const memberIds = collectGroupMemberIds(group.id, displayGroups);
                     const appearance = group.appearance;
                     const fill = appearance?.fill || "#d9d9d9";
@@ -9915,8 +10259,8 @@ function App(): ReactElement {
                     const radius = appearance?.radius ?? 16;
                     const corners = appearance?.cornerRadii;
                     const cornerRadius = corners
-                      ? `${corners.topLeft * inverseZoom}px ${corners.topRight * inverseZoom}px ${corners.bottomRight * inverseZoom}px ${corners.bottomLeft * inverseZoom}px`
-                      : `${radius * inverseZoom}px`;
+                      ? `calc(${corners.topLeft}px * var(--canvas-viewport-inverse-zoom, 1)) calc(${corners.topRight}px * var(--canvas-viewport-inverse-zoom, 1)) calc(${corners.bottomRight}px * var(--canvas-viewport-inverse-zoom, 1)) calc(${corners.bottomLeft}px * var(--canvas-viewport-inverse-zoom, 1))`
+                      : `calc(${radius}px * var(--canvas-viewport-inverse-zoom, 1))`;
                     const fillVisible = appearance?.fillVisible ?? true;
                     const strokeVisible = appearance?.strokeVisible ?? true;
                     const isSelected = !historyPreviewActive && (selectedGroupId === group.id || (selectedGroupId === null
@@ -9937,7 +10281,7 @@ function App(): ReactElement {
                           top: group.y,
                           width: group.width,
                           height: group.height,
-                          borderWidth: isSelected ? 1.5 * inverseZoom : strokeVisible ? strokeWidth * inverseZoom : 0,
+                          borderWidth: isSelected ? "calc(1.5px * var(--canvas-viewport-inverse-zoom, 1))" : strokeVisible ? `calc(${strokeWidth}px * var(--canvas-viewport-inverse-zoom, 1))` : 0,
                           borderColor: isSelected ? "var(--color-primary)" : stroke,
                           borderRadius: cornerRadius,
                           backgroundColor: fillVisible ? `color-mix(in srgb, ${fill} ${fillOpacity}%, transparent)` : "transparent",
@@ -9949,9 +10293,9 @@ function App(): ReactElement {
                         <span
                           className="canvas-section-label"
                           style={{
-                            top: -28 * inverseZoom,
+                            top: "calc(-28px * var(--canvas-viewport-inverse-zoom, 1))",
                             left: 0,
-                            transform: `scale(${inverseZoom})`,
+                            transform: "scale(var(--canvas-viewport-inverse-zoom, 1))",
                             transformOrigin: "top left"
                           }}
                           onPointerDown={(event) => onGroupFramePointerDown(group.id, event)}
@@ -9967,7 +10311,7 @@ function App(): ReactElement {
                               aria-label={t("canvas.renameSection")}
                               autoFocus
                               value={renamingGroupName}
-                              style={{ width: `${Math.max(100, renamingGroupName.length * 9) * inverseZoom}px` }}
+                              style={{ width: `calc(${Math.max(100, renamingGroupName.length * 9)}px * var(--canvas-viewport-inverse-zoom, 1))` }}
                               onPointerDown={(event) => event.stopPropagation()}
                               onDoubleClick={(event) => event.stopPropagation()}
                               onChange={(event) => setRenamingGroupName(event.target.value)}
@@ -10003,7 +10347,7 @@ function App(): ReactElement {
                                 type="button"
                                 aria-label={t("canvas.groupAddNode")}
                                 title={t("canvas.groupAddNode")}
-                                style={{ right: -14 * inverseZoom, top: "50%", transform: `translateY(-50%) scale(${inverseZoom})` }}
+                                style={{ right: "calc(-14px * var(--canvas-viewport-inverse-zoom, 1))", top: "50%", transform: "translateY(-50%) scale(var(--canvas-viewport-inverse-zoom, 1))" }}
                                 onPointerDown={(event) => event.stopPropagation()}
                               >
                                 <Icon name="plus-lg" size={15} />
@@ -10023,7 +10367,7 @@ function App(): ReactElement {
                           <span
                             key={handle}
                             className={`canvas-section-resize-handle is-${handle}`}
-                            style={{ width: 8 * inverseZoom, height: 8 * inverseZoom, borderWidth: inverseZoom, borderRadius: 2 * inverseZoom }}
+                            style={{ width: "calc(8px * var(--canvas-viewport-inverse-zoom, 1))", height: "calc(8px * var(--canvas-viewport-inverse-zoom, 1))", borderWidth: "calc(1px * var(--canvas-viewport-inverse-zoom, 1))", borderRadius: "calc(2px * var(--canvas-viewport-inverse-zoom, 1))" }}
                             aria-hidden="true"
                             onPointerDown={(event) => onGroupResizePointerDown(group.id, handle, event)}
                           />
@@ -10032,19 +10376,21 @@ function App(): ReactElement {
                     );
                   })}
                 </div>
-                {!historyPreviewActive && selectionToolbarBounds && viewportZoom >= 0.35 && (selectedGroup || selectedCanvasNodes.length > 0) ? (
+                {!historyPreviewActive && selectionToolbarBounds && (selectedGroup || selectedCanvasNodes.length > 0) ? (
                   <div
                     className="canvas-selection-toolbar-layer"
-                    style={{ transform: `translate(${displayViewport.x}px, ${displayViewport.y}px) scale(${displayViewport.zoom})` }}
+                    style={{ transform: "translate(var(--canvas-viewport-x, 0px), var(--canvas-viewport-y, 0px)) scale(var(--canvas-viewport-zoom, 1))" }}
                   >
                     <div
                       className="canvas-selection-toolbar"
+                      ref={selectionToolbarRef}
                       style={{
                         left: selectionToolbarBounds.x,
                         top: selectionToolbarBounds.y * displayViewport.zoom + displayViewport.y < 68
-                          ? selectionToolbarBounds.y + selectionToolbarBounds.height + 12 / Math.max(displayViewport.zoom, 0.01)
-                          : selectionToolbarBounds.y - 54 / Math.max(displayViewport.zoom, 0.01),
-                        transform: `scale(${1 / Math.max(displayViewport.zoom, 0.01)})`,
+                          ? `calc(${selectionToolbarBounds.y + selectionToolbarBounds.height}px + 12px * var(--canvas-viewport-inverse-zoom, 1))`
+                          : `calc(${selectionToolbarBounds.y}px - 54px * var(--canvas-viewport-inverse-zoom, 1))`,
+                        transform: "scale(var(--canvas-viewport-inverse-zoom, 1))",
+                        visibility: viewportZoom >= 0.35 ? "visible" : "hidden",
                         transformOrigin: "bottom left"
                       }}
                       role="toolbar"
@@ -10119,12 +10465,14 @@ function App(): ReactElement {
                   multiSelectionKeyCode="Shift"
                   panOnDrag={historyPreviewActive || panModeActive ? true : [1]}
                   panActivationKeyCode={null}
-                  panOnScroll
+                  panOnScroll={canvasToolPreferences.touchpadMode}
                   panOnScrollMode={PanOnScrollMode.Free}
-                  zoomOnScroll={false}
+                  zoomOnScroll={!canvasToolPreferences.touchpadMode}
                   zoomOnPinch
                   zoomOnDoubleClick={false}
-                  zoomActivationKeyCode="Meta"
+                  zoomActivationKeyCode={canvasToolPreferences.touchpadMode ? "Meta" : null}
+                  snapToGrid={canvasToolPreferences.snapToGrid}
+                  snapGrid={[20, 20]}
                   nodesDraggable={!historyPreviewActive && !panModeActive && !shiftSelectionActive}
                   disableKeyboardA11y
                   onConnectStart={handleConnectStart}
@@ -10153,13 +10501,46 @@ function App(): ReactElement {
                     }
                   }}
                   onMove={handleMove}
+                  onMoveEnd={handleMoveEnd}
                   minZoom={0.2}
                   maxZoom={2}
                   proOptions={proOptions}
                   defaultEdgeOptions={defaultEdgeOptions}
                 >
-                  <Background gap={200} size={0} color="transparent" />
+                  <Background
+                    variant={BackgroundVariant.Dots}
+                    gap={40}
+                    size={1}
+                    color="var(--canvas-workspace-dot)"
+                  />
+                  {canvasToolPreferences.showMinimap ? <MiniMap pannable zoomable /> : null}
                 </ReactFlow>
+                {canvasListView ? (
+                  <div className="xyq-canvas-list-view" role="list" aria-label={t("canvas.listView")}>
+                    {nodes.map((node) => {
+                      const kind = node.data.nodeKind || "task";
+                      const kindLabel = kind === "image-reference" ? t("workflow.imageNode")
+                        : kind === "video-reference" ? t("workflow.videoNode")
+                          : kind === "audio-reference" ? t("workflow.audioNode")
+                            : kind === "image-generation" ? t("workflow.imageGenerationNode")
+                              : kind === "video-generation" ? t("workflow.videoGenerationNode")
+                                : kind === "audio-generation" ? t("workflow.audioGenerationNode")
+                                  : kind === "text-note" ? t("workflow.textNoteNode")
+                                    : kind === "multitrack-editor" ? t("workflow.multitrackEditorNode")
+                                      : kind === "director-desk" ? t("workflow.directorDeskNode")
+                                        : node.data.title || t("canvas.unnamedNode");
+                      return (
+                        <button className="xyq-canvas-list-row" role="listitem" key={node.id} type="button" onClick={() => { focusCanvasNodeInView(node.id); setCanvasListView(false); }}>
+                          <span className="xyq-canvas-list-kind">{kindLabel}</span>
+                          <strong>{node.data.title || t("canvas.unnamedNode")}</strong>
+                          {node.data.body ? <span className="xyq-canvas-list-description">{node.data.body}</span> : null}
+                          <small>{t("canvas.listRowMeta", { x: Math.round(node.position.x), y: Math.round(node.position.y), attachments: node.data.attachments.length })}</small>
+                        </button>
+                      );
+                    })}
+                    {!nodes.length ? <p className="xyq-canvas-list-empty">{t("canvas.listEmpty")}</p> : null}
+                  </div>
+                ) : null}
                 {connectionNodePicker ? (
                   <div className="connection-node-picker-scrim" onPointerDown={() => setConnectionNodePicker(null)}>
                     <div
@@ -10200,7 +10581,7 @@ function App(): ReactElement {
                     {sectionDraft && (
                       <div
                         className="canvas-section-draft-layer"
-                        style={{ transform: `translate(${displayViewport.x}px, ${displayViewport.y}px) scale(${displayViewport.zoom})` }}
+                        style={{ transform: "translate(var(--canvas-viewport-x, 0px), var(--canvas-viewport-y, 0px)) scale(var(--canvas-viewport-zoom, 1))" }}
                       >
                         <div
                           className="canvas-section-draft"
@@ -10209,8 +10590,8 @@ function App(): ReactElement {
                             top: sectionDraft.y,
                             width: sectionDraft.width,
                             height: sectionDraft.height,
-                            borderWidth: 1 / Math.max(displayViewport.zoom, 0.01),
-                            borderRadius: 16 / Math.max(displayViewport.zoom, 0.01)
+                            borderWidth: "calc(1px * var(--canvas-viewport-inverse-zoom, 1))",
+                            borderRadius: "calc(16px * var(--canvas-viewport-inverse-zoom, 1))"
                           }}
                         />
                       </div>
@@ -10220,38 +10601,53 @@ function App(): ReactElement {
                 <XyqToolbar
                   canvasTool={canvasTool}
                   spacePanActive={spacePanActive}
-                  panModeActive={panModeActive}
                   onSelectTool={() => setCanvasTool("select")}
-                  onPanTool={() => setCanvasTool("pan")}
-                  onFitCanvas={fitCanvas}
-                  canUndo={canUndo}
-                  canRedo={canRedo}
-                  onUndo={undo}
-                  onRedo={redo}
+                  onResetCanvas={resetCanvas}
                   zoomPercent={zoomPercent}
+                  zoomPercentLabelRef={zoomPercentLabelRef}
                   viewportZoom={viewportZoom}
                   onZoomChange={(value) => {
                     setViewportZoom(value);
                     void flowInstanceRef.current?.zoomTo(value);
                   }}
                   onAddNode={(kind) => addNode(kind)}
+                  onAddCanvasAsset={(category) => addNode("image-reference", undefined, category)}
                   nodeMenuOptions={workflowNodeMenuOptions}
-                  onOpenResults={openResultsView}
-                  onOpenPresets={() => setPresetsOpen(true)}
-                  onOpenHistory={() => handleHistoryOpenChange(true)}
+                  onOpenToolbox={() => setCanvasToolboxOpen(true)}
+                  hideEdges={canvasToolPreferences.hideEdges}
+                  onToggleHideEdges={() => toggleCanvasToolPreference("hideEdges")}
+                  onArrangeCanvas={arrangeCanvas}
+                  showRoleScene={canvasToolPreferences.showRoleScene}
+                  onToggleRoleScene={() => toggleCanvasToolPreference("showRoleScene")}
+                  showMinimap={canvasToolPreferences.showMinimap}
+                  onToggleMinimap={() => toggleCanvasToolPreference("showMinimap")}
+                  snapToGrid={canvasToolPreferences.snapToGrid}
+                  onToggleSnapToGrid={() => toggleCanvasToolPreference("snapToGrid")}
+                  touchpadMode={canvasToolPreferences.touchpadMode}
+                  onSetTouchpadMode={(enabled) => setCanvasToolPreferences((current) => ({ ...current, touchpadMode: enabled }))}
+                  onOpenShortcuts={() => setShortcutsOpen(true)}
                   labels={{
                     selectTool: t("canvas.selectTool"),
-                    panTool: t("canvas.panTool"),
-                    fit: t("canvas.fit"),
-                    undo: t("canvas.undo"),
-                    redo: t("canvas.redo"),
+                    resetCanvas: t("canvas.resetCanvas"),
                     zoom: t("canvas.zoom"),
-                    results: t("results.title"),
-                    presets: t("presets.title"),
-                    history: t("history.title")
+                    toolbox: t("canvas.presetToolboxTitle"),
+                    tutorial: t("canvas.tutorial.title"),
+                    shortcuts: t("canvas.keyboardShortcuts"),
+                    hideEdges: t(canvasToolPreferences.hideEdges ? "canvas.showEdges" : "canvas.hideEdges"),
+                    arrangeCanvas: t("canvas.arrangeCanvas"),
+                    roleSceneVisibility: t(canvasToolPreferences.showRoleScene ? "canvas.hideRoleScene" : "canvas.showRoleScene"),
+                    minimap: t(canvasToolPreferences.showMinimap ? "canvas.hideMinimap" : "canvas.showMinimap"),
+                    snapToGrid: t(canvasToolPreferences.snapToGrid ? "canvas.disableGridSnap" : "canvas.enableGridSnap"),
+                    touchpadMode: t("canvas.touchpadMode"),
+                    mouseMode: t("canvas.mouseMode")
                   }}
                 />
               </div>
+              {canvasNodeReturnId ? <div className="xyq-canvas-return-toast" role="status" aria-live="polite">
+                <span>{t("workflow.focusedNode")}</span>
+                <button type="button" onClick={() => { const returnId = canvasNodeReturnId; setCanvasNodeReturnId(null); focusCanvasNodeInView(returnId); }}>{t("workflow.returnToNode")}</button>
+                <button className="xyq-canvas-return-dismiss" type="button" aria-label={t("workflow.dismissFocusToast")} onClick={() => setCanvasNodeReturnId(null)}>×</button>
+              </div> : null}
               {canvasOverlayDrawer}
             </>
           ) : (
@@ -10281,26 +10677,30 @@ function App(): ReactElement {
         </div>
       </section>
       {timelineEditorNode && project ? createPortal(
-        <MultitrackEditor
-          key={timelineEditorNode.id}
-          node={timelineEditorNode}
-          connectedAttachments={timelineConnectedAttachments}
-          projectPath={project.path}
-          onClose={closeTimelineEditor}
-          onAddMedia={() => addMediaToTimelineNode(timelineEditorNode.id)}
-          onCompositionChange={(composition: TimelineComposition) => updateNodeData(timelineEditorNode.id, { timelineComposition: composition })}
-          onNodePatch={(patch) => updateNodeData(timelineEditorNode.id, patch)}
-          onExportComplete={(attachment) => handleTimelineExportComplete(timelineEditorNode.id, attachment)}
-        />,
+        <Suspense fallback={null}>
+          <MultitrackEditor
+            key={timelineEditorNode.id}
+            node={timelineEditorNode}
+            connectedAttachments={timelineConnectedAttachments}
+            projectPath={project.path}
+            onClose={closeTimelineEditor}
+            onAddMedia={() => addMediaToTimelineNode(timelineEditorNode.id)}
+            onCompositionChange={(composition: TimelineComposition) => updateNodeData(timelineEditorNode.id, { timelineComposition: composition })}
+            onNodePatch={(patch) => updateNodeData(timelineEditorNode.id, patch)}
+            onExportComplete={(attachment) => handleTimelineExportComplete(timelineEditorNode.id, attachment)}
+          />
+        </Suspense>,
         document.body
       ) : null}
       {directorDeskNode && project ? createPortal(
-        <DirectorDesk
-          key={directorDeskNode.id}
-          nodeId={directorDeskNode.id}
-          initialScene={directorDeskNode.data.directorScene}
-          onClose={() => useDirectorDeskStore.getState().closeDirectorDesk()}
-        />,
+        <Suspense fallback={null}>
+          <DirectorDesk
+            key={directorDeskNode.id}
+            nodeId={directorDeskNode.id}
+            initialScene={directorDeskNode.data.directorScene}
+            onClose={() => useDirectorDeskStore.getState().closeDirectorDesk()}
+          />
+        </Suspense>,
         document.body
       ) : null}
       <SettingsDialog
@@ -10353,6 +10753,14 @@ function App(): ReactElement {
         onOpenChange={setGroupToolboxOpen}
         onSaveGroup={saveSelectedGroupToToolbox}
         onInsert={insertGroupFromToolbox}
+      />
+      <CanvasToolboxDialog
+        open={canvasToolboxOpen}
+        onOpenChange={setCanvasToolboxOpen}
+        onApplyPreset={applyCanvasToolboxPreset}
+        onInsertPersonal={insertGroupFromToolbox}
+        selectedNodeCount={selectedCanvasNodes.length}
+        onSaveSelection={saveSelectedNodesToToolbox}
       />
       <VigglePresetsDialog
         open={presetsOpen}

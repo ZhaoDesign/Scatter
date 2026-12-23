@@ -10,6 +10,7 @@ import { useI18n } from "../lib/i18n";
 import type { TranslationKey } from "../lib/translations";
 import { viggleCostCredits, viggleImageCostCredits, viggleProgressPercent } from "../../../shared/vigglePricing";
 import { useScatterStore } from "../store/scatterStore";
+import { hasIncomingCanvasEdge, hasOutgoingCanvasEdge, selectConnectedSourceEntriesByHandle, selectConnectedSourceNodes, selectConnectedSourceNodesForHandle, selectConnectedTargetNodes } from "../store/canvasGraphIndex";
 import { shortcuts } from "../lib/shortcuts";
 import { taskNodeActions, filterMediaFiles, mediaAcceptMime, firstMediaAttachment, type ConnectedNodeSide } from "./nodeRuntimeActions";
 import { ActionMenuItem } from "./ui/action-menu-item";
@@ -26,6 +27,7 @@ import { Toast, ToastViewport } from "./ui/toast";
 import * as RadixDropdownMenu from "@radix-ui/react-dropdown-menu";
 
 type Props = { id: string; data: ScatterNodeData; selected?: boolean };
+type NodeContextMenuState = { x: number; y: number; submenu: "tags" | "incoming" | "outgoing" | null };
 type MediaNodeMenuActions = {
   onSaveToEagle: () => void;
   onDownload: () => void;
@@ -436,24 +438,13 @@ function mediaAccept(kind: WorkflowNodeKind): "image" | "video" | "audio" | "vis
 
 function useConnectedSourceNodes(nodeId: string, includeTargetHandles = true): ScatterNode[] {
   return useScatterStore(useShallow((state) => {
-    const sourceIds = [...new Set(state.edges
-      .filter((edge) => edge.target === nodeId && (includeTargetHandles || !edge.targetHandle))
-      .map((edge) => edge.source))];
-    return sourceIds
-      .map((sourceId) => state.nodes.find((node) => node.id === sourceId))
-      .filter((node): node is ScatterNode => Boolean(node));
+    return selectConnectedSourceNodes(state.nodes, state.edges, nodeId, includeTargetHandles);
   }));
 }
 
 function useConnectedSourcesByHandle(nodeId: string): Map<string, ScatterNode> {
   const flatEntries = useScatterStore(useShallow((state) => {
-    const entries: Array<string | ScatterNode> = [];
-    for (const edge of state.edges) {
-      if (edge.target !== nodeId || !edge.targetHandle) continue;
-      const source = state.nodes.find((node) => node.id === edge.source);
-      if (source) entries.push(edge.targetHandle, source);
-    }
-    return entries;
+    return selectConnectedSourceEntriesByHandle(state.nodes, state.edges, nodeId);
   }));
   return useMemo(() => {
     const sources = new Map<string, ScatterNode>();
@@ -467,10 +458,7 @@ function useConnectedSourcesByHandle(nodeId: string): Map<string, ScatterNode> {
 }
 
 function useConnectedSourceNodesForHandle(nodeId: string, targetHandleId: string): ScatterNode[] {
-  return useScatterStore(useShallow((state) => state.edges
-    .filter((edge) => edge.target === nodeId && edge.targetHandle === targetHandleId)
-    .map((edge) => state.nodes.find((node) => node.id === edge.source))
-    .filter((node): node is ScatterNode => Boolean(node))));
+  return useScatterStore(useShallow((state) => selectConnectedSourceNodesForHandle(state.nodes, state.edges, nodeId, targetHandleId)));
 }
 
 const EMPTY_NODES: ScatterNode[] = [];
@@ -478,10 +466,7 @@ const EMPTY_NODES: ScatterNode[] = [];
 function useConnectedTargetNodes(nodeId: string): ScatterNode[] {
   return useScatterStore(useShallow((state) => {
     if (!nodeId) return EMPTY_NODES;
-    const targetIds = [...new Set(state.edges.filter((edge) => edge.source === nodeId).map((edge) => edge.target))];
-    return targetIds
-      .map((targetId) => state.nodes.find((node) => node.id === targetId))
-      .filter((node): node is ScatterNode => Boolean(node));
+    return selectConnectedTargetNodes(state.nodes, state.edges, nodeId);
   }));
 }
 
@@ -527,14 +512,19 @@ function GenerationOutputTray({ runs, outputNodes, currentNodeId, currentAttachm
   );
 }
 
-export function NodeShell({ id, data, selected, children, icon = "tasks", status, onRun, runDisabled = false, runLabel, onOpenModelDirectory, displayTitle, titleSubtitle, isRunning = false, hideDefaultInput = false, mediaActions, rootStyle, resizer, onRootMouseEnter, onRootMouseLeave, onRootClick, floatingContent }: Props & { children: ReactNode; icon?: string; status?: string; onRun?: () => void; runDisabled?: boolean; runLabel?: string; onOpenModelDirectory?: () => void | Promise<void>; displayTitle?: string; titleSubtitle?: string; isRunning?: boolean; hideDefaultInput?: boolean; mediaActions?: MediaNodeMenuActions; rootStyle?: CSSProperties; resizer?: ReactNode; onRootMouseEnter?: () => void; onRootMouseLeave?: () => void; onRootClick?: (event: ReactMouseEvent<HTMLDivElement>) => void; floatingContent?: ReactNode }): ReactElement {
+export function NodeShell({ id, data, selected, children, icon = "tasks", status, onRun, runDisabled = false, runLabel, onOpenModelDirectory, displayTitle, titleSubtitle, isRunning = false, hideDefaultInput = false, mediaActions, rootStyle, resizer, onRootMouseEnter, onRootMouseLeave, onRootClick, floatingContent, headerContent, headerClassName }: Props & { children: ReactNode; icon?: string; status?: string; onRun?: () => void; runDisabled?: boolean; runLabel?: string; onOpenModelDirectory?: () => void | Promise<void>; displayTitle?: string; titleSubtitle?: string; isRunning?: boolean; hideDefaultInput?: boolean; mediaActions?: MediaNodeMenuActions; rootStyle?: CSSProperties; resizer?: ReactNode; onRootMouseEnter?: () => void; onRootMouseLeave?: () => void; onRootClick?: (event: ReactMouseEvent<HTMLDivElement>) => void; floatingContent?: ReactNode; headerContent?: ReactNode; headerClassName?: string }): ReactElement {
   const { t } = useI18n();
   const kind = data.nodeKind || "task";
+  const [contextMenu, setContextMenu] = useState<NodeContextMenuState | null>(null);
+  const [tagDraft, setTagDraft] = useState("");
   const outputNodes = useConnectedTargetNodes(data.generationRunHistory?.length ? id : "");
+  const referencedNodes = useConnectedSourceNodes(id);
+  const referencingNodes = useConnectedTargetNodes(id);
+  const nodeTags = Array.isArray(data.tags) ? data.tags.filter((tag): tag is string => typeof tag === "string") : [];
   const kindLabelKey = kindLabelKeys[kind];
   const localizedKindLabel = kindLabelKey ? t(kindLabelKey) : kindLabel[kind];
   const previewOnly = useScatterStore((state) => state.document?.executionMode === "preview-only");
-  const connectedSources = useConnectedSourceNodes(id);
+  const connectedSources = referencedNodes;
   const recoveryOutputMode = kind === "pixverse-image-generation" ? "image"
     : kind === "pixverse-video-generation" ? "video" : data.pixverseMode || "video";
   const recoveryMode = recoveryOutputMode === "image" ? "image" : data.pixverseVideoMethod === "reference" ? "reference" : "video";
@@ -544,8 +534,8 @@ export function NodeShell({ id, data, selected, children, icon = "tasks", status
   const hasUnfilledMediaInput = !canRecoverPixverseTask && connectedSources.some((source) => isMediaNode(source) && source.data.attachments.length === 0);
   const suppressConnectButtonClickRef = useRef(false);
   const storeIsRunning = useScatterStore((state) => state.runningNodeId === id);
-  const hasParent = useScatterStore((state) => state.edges.some((edge) => edge.target === id));
-  const hasChild = useScatterStore((state) => state.edges.some((edge) => edge.source === id));
+  const hasParent = useScatterStore((state) => hasIncomingCanvasEdge(state.edges, id));
+  const hasChild = useScatterStore((state) => hasOutgoingCanvasEdge(state.edges, id));
   const nodeIsRunning = isRunning
     || storeIsRunning
     || data.genericPromptStatus === "generating"
@@ -600,8 +590,46 @@ export function NodeShell({ id, data, selected, children, icon = "tasks", status
     }
     taskNodeActions?.createConnectedNode(id, side, targetHandleId);
   };
+  useEffect(() => {
+    if (!contextMenu) return;
+    const dismissOnOutsidePointer = (event: PointerEvent): void => {
+      if (event.target instanceof Element && event.target.closest(".xyq-node-context-menu")) return;
+      setContextMenu(null);
+    };
+    const dismissOnEscape = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") setContextMenu(null);
+    };
+    document.addEventListener("pointerdown", dismissOnOutsidePointer, true);
+    document.addEventListener("keydown", dismissOnEscape, true);
+    return () => {
+      document.removeEventListener("pointerdown", dismissOnOutsidePointer, true);
+      document.removeEventListener("keydown", dismissOnEscape, true);
+    };
+  }, [contextMenu]);
+  const updateNodeTags = (nextTags: string[]): void => taskNodeActions?.updateNodeData(id, { tags: [...new Set(nextTags)] });
+  const referenceTitle = (node: ScatterNode): string => {
+    const referenceKind = (node.data.nodeKind || "task") as WorkflowNodeKind;
+    const labelKey = kindLabelKeys[referenceKind];
+    return node.data.title || (labelKey ? t(labelKey) : kindLabel[referenceKind]);
+  };
+  const renderReferenceItems = (items: ScatterNode[]): ReactNode => items.length ? items.map((node) => {
+    const referenceKind = node.data.nodeKind || "task";
+    const referenceIcon = referenceKind === "text-note" || referenceKind === "generic-prompt" ? "文"
+      : referenceKind === "multitrack-editor" ? "多"
+        : <Icon name={referenceKind.includes("video") ? "video" : referenceKind.includes("image") ? "image-square" : referenceKind.includes("audio") ? "voice-5-bars, soundwave.svg" : "tasks"} size={17} />;
+    return <button className="xyq-node-context-reference" key={node.id} type="button" role="menuitem" onClick={() => { setContextMenu(null); taskNodeActions?.navigateToCanvasNode?.(node.id, id); }}>
+      <span className="xyq-node-context-reference-icon">{referenceIcon}</span><span>{referenceTitle(node)}</span>
+    </button>;
+  }) : <div className="xyq-node-context-empty">{t("workflow.noReferences")}</div>;
+  const contextMenuLeft = contextMenu ? Math.max(8, Math.min(contextMenu.x, window.innerWidth - 232 - (contextMenu.submenu ? 232 : 0))) : 0;
+  const contextMenuTop = contextMenu ? Math.max(8, Math.min(contextMenu.y, window.innerHeight - 328)) : 0;
   return (
-    <div className={`task-node workflow-node workflow-node-${data.nodeKind || "task"} ${data.replicationMode === "photo" ? "is-replication-photo" : ""} ${selected ? "is-selected" : ""} ${nodeIsRunning ? "is-running" : ""}`} data-node-id={id} style={rootStyle} onMouseEnter={onRootMouseEnter} onMouseLeave={onRootMouseLeave} onClick={onRootClick}>
+    <div className={`task-node workflow-node workflow-node-${data.nodeKind || "task"} ${data.replicationMode === "photo" ? "is-replication-photo" : ""} ${selected ? "is-selected" : ""} ${nodeIsRunning ? "is-running" : ""}`} data-node-id={id} style={rootStyle} onMouseEnter={onRootMouseEnter} onMouseLeave={onRootMouseLeave} onClick={onRootClick} onContextMenu={(event) => {
+      if (event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setContextMenu({ x: event.clientX, y: event.clientY, submenu: null });
+    }}>
       {resizer}
       {!hideDefaultInput ? (
         <Handle type="target" position={Position.Left} className="node-handle" isConnectableStart={!hasParent} isConnectableEnd={!hasParent || acceptsMultipleInputs}>
@@ -609,43 +637,47 @@ export function NodeShell({ id, data, selected, children, icon = "tasks", status
           {!hasParent || acceptsMultipleInputs ? <button className="node-connect-button" type="button" aria-label={t("task.connectLeft")} onMouseDown={handleConnectButtonMouseDown("left")} onClick={handleConnectButtonClick("left")}><Icon name="plus-lg" size={16} /></button> : null}
         </Handle>
       ) : null}
-      <div className="task-node-header workflow-node-header">
-        <div className={`workflow-node-title ${titleSubtitle ? "workflow-node-title-stacked" : ""}`}>
-          <Icon name={icon} size={17} />
-          <span className="workflow-node-title-copy">
-            <strong>{displayTitle || data.title || localizedKindLabel}</strong>
-            {titleSubtitle ? <small className="workflow-node-subtitle">{titleSubtitle}</small> : null}
-          </span>
-        </div>
-        {visibleStatus ? <span className={`workflow-node-status ${nodeIsRunning ? "is-running" : ""} ${hasUnfilledMediaInput ? "is-pending" : ""} ${data.nodeKind === "viggle-remake" && status === t("workflow.viggleNotConfigured") ? "is-not-configured" : ""}`}>{visibleStatus}</span> : null}
-        {onRun ? <TooltipAnchor className="nodrag" label={previewOnly ? t("status.previewOnly") : nodeIsRunning ? visibleStatus || runLabel || t("workflow.runDepth") : visibleStatus || runLabel || t("workflow.runDepth")} shortcut={shortcuts.runCurrentTask}><IconButton className="nodrag" filled={false} icon="play-1" loading={nodeIsRunning} size="lg" aria-label={previewOnly ? t("status.previewOnly") : nodeIsRunning ? visibleStatus || runLabel || t("workflow.runDepth") : visibleStatus || runLabel || t("workflow.runDepth")} disabled={previewOnly || runDisabled || nodeIsRunning || hasUnfilledMediaInput} onClick={onRun} /></TooltipAnchor> : null}
-        <RadixDropdownMenu.Root>
-          <RadixDropdownMenu.Trigger asChild>
-            <IconButton className="nodrag" filled={false} icon="dots-horizontal" size="lg" aria-label={t("workflow.nodeMenu")} />
-          </RadixDropdownMenu.Trigger>
-          <RadixDropdownMenu.Portal>
-            <RadixDropdownMenu.Content className="dropdown-content node-action-menu" sideOffset={8} align="end">
-              {onOpenModelDirectory ? <RadixDropdownMenu.Item asChild onSelect={() => void onOpenModelDirectory()}><ActionMenuItem icon="folder-open" label={t("workflow.openModelDirectory")} /></RadixDropdownMenu.Item> : null}
-              <RadixDropdownMenu.Item asChild><ActionMenuItem icon="copy" label={t("workflow.copyNode")} onClick={() => taskNodeActions?.duplicateNode(id)} /></RadixDropdownMenu.Item>
-              <RadixDropdownMenu.Item asChild onSelect={() => taskNodeActions?.deleteNode(id)}><ActionMenuItem className="is-destructive" icon="trash" label={t("workflow.deleteNode")} /></RadixDropdownMenu.Item>
-              {mediaActions?.onToggleAudio ? (
-                <RadixDropdownMenu.Item asChild disabled={mediaActions.audioBusy}>
-                  <ActionMenuItem icon="voice-5-bars, soundwave.svg" label={t(mediaActions.audioEnabled ? "workflow.videoAudioRemove" : "workflow.videoAudioRestore")} onClick={mediaActions.onToggleAudio} />
-                </RadixDropdownMenu.Item>
-              ) : null}
-              {mediaActions ? (
-                <>
-                  <RadixDropdownMenu.Item asChild disabled={mediaActions.saveDisabled}>
-                    <ActionMenuItem icon="folder" label={t("workflow.saveToEagle")} onClick={mediaActions.onSaveToEagle} />
-                  </RadixDropdownMenu.Item>
-                  <RadixDropdownMenu.Item asChild disabled={mediaActions.downloadDisabled}>
-                  <ActionMenuItem icon="download" label={t(mediaActions.downloadLabel)} onClick={mediaActions.onDownload} />
-                  </RadixDropdownMenu.Item>
-                </>
-              ) : null}
-            </RadixDropdownMenu.Content>
-          </RadixDropdownMenu.Portal>
-        </RadixDropdownMenu.Root>
+      <div className={`task-node-header workflow-node-header ${headerClassName || ""}`}>
+        {headerContent !== undefined ? headerContent : (
+          <>
+            <div className={`workflow-node-title ${titleSubtitle ? "workflow-node-title-stacked" : ""}`}>
+              <Icon name={icon} size={17} />
+              <span className="workflow-node-title-copy">
+                <strong>{displayTitle || data.title || localizedKindLabel}</strong>
+                {titleSubtitle ? <small className="workflow-node-subtitle">{titleSubtitle}</small> : null}
+              </span>
+            </div>
+            {visibleStatus ? <span className={`workflow-node-status ${nodeIsRunning ? "is-running" : ""} ${hasUnfilledMediaInput ? "is-pending" : ""} ${data.nodeKind === "viggle-remake" && status === t("workflow.viggleNotConfigured") ? "is-not-configured" : ""}`}>{visibleStatus}</span> : null}
+            {onRun ? <TooltipAnchor className="nodrag" label={previewOnly ? t("status.previewOnly") : nodeIsRunning ? visibleStatus || runLabel || t("workflow.runDepth") : visibleStatus || runLabel || t("workflow.runDepth")} shortcut={shortcuts.runCurrentTask}><IconButton className="nodrag" filled={false} icon="play-1" loading={nodeIsRunning} size="lg" aria-label={previewOnly ? t("status.previewOnly") : nodeIsRunning ? visibleStatus || runLabel || t("workflow.runDepth") : visibleStatus || runLabel || t("workflow.runDepth")} disabled={previewOnly || runDisabled || nodeIsRunning || hasUnfilledMediaInput} onClick={onRun} /></TooltipAnchor> : null}
+            <RadixDropdownMenu.Root>
+              <RadixDropdownMenu.Trigger asChild>
+                <IconButton className="nodrag" filled={false} icon="dots-horizontal" size="lg" aria-label={t("workflow.nodeMenu")} />
+              </RadixDropdownMenu.Trigger>
+              <RadixDropdownMenu.Portal>
+                <RadixDropdownMenu.Content className="dropdown-content node-action-menu" sideOffset={8} align="end">
+                  {onOpenModelDirectory ? <RadixDropdownMenu.Item asChild onSelect={() => void onOpenModelDirectory()}><ActionMenuItem icon="folder-open" label={t("workflow.openModelDirectory")} /></RadixDropdownMenu.Item> : null}
+                  <RadixDropdownMenu.Item asChild><ActionMenuItem icon="copy" label={t("workflow.copyNode")} onClick={() => taskNodeActions?.duplicateNode(id)} /></RadixDropdownMenu.Item>
+                  <RadixDropdownMenu.Item asChild onSelect={() => taskNodeActions?.deleteNode(id)}><ActionMenuItem className="is-destructive" icon="trash" label={t("workflow.deleteNode")} /></RadixDropdownMenu.Item>
+                  {mediaActions?.onToggleAudio ? (
+                    <RadixDropdownMenu.Item asChild disabled={mediaActions.audioBusy}>
+                      <ActionMenuItem icon="voice-5-bars, soundwave.svg" label={t(mediaActions.audioEnabled ? "workflow.videoAudioRemove" : "workflow.videoAudioRestore")} onClick={mediaActions.onToggleAudio} />
+                    </RadixDropdownMenu.Item>
+                  ) : null}
+                  {mediaActions ? (
+                    <>
+                      <RadixDropdownMenu.Item asChild disabled={mediaActions.saveDisabled}>
+                        <ActionMenuItem icon="folder" label={t("workflow.saveToEagle")} onClick={mediaActions.onSaveToEagle} />
+                      </RadixDropdownMenu.Item>
+                      <RadixDropdownMenu.Item asChild disabled={mediaActions.downloadDisabled}>
+                        <ActionMenuItem icon="download" label={t(mediaActions.downloadLabel)} onClick={mediaActions.onDownload} />
+                      </RadixDropdownMenu.Item>
+                    </>
+                  ) : null}
+                </RadixDropdownMenu.Content>
+              </RadixDropdownMenu.Portal>
+            </RadixDropdownMenu.Root>
+          </>
+        )}
       </div>
       <div className="task-node-card workflow-node-card">
         {children}
@@ -656,6 +688,24 @@ export function NodeShell({ id, data, selected, children, icon = "tasks", status
         {hasChild || nodeIsRunning ? <span className="node-edge-cap" aria-hidden="true" /> : null}
         <button className="node-connect-button" type="button" aria-label={t("task.connectRight")} onMouseDown={handleConnectButtonMouseDown("right")} onClick={handleConnectButtonClick("right")}><Icon name="plus-lg" size={16} /></button>
       </Handle>
+      {contextMenu ? createPortal(
+        <div className="xyq-node-context-menu" role="menu" aria-label={t("workflow.nodeMenu")} data-submenu={contextMenu.submenu || undefined} style={{ left: contextMenuLeft, top: contextMenuTop }} onContextMenu={(event) => event.preventDefault()}>
+          <button className="xyq-node-context-item" type="button" role="menuitem" onClick={() => { taskNodeActions?.copyNodeToClipboard?.(id); setContextMenu(null); }}><span>{t("workflow.copyNode")}</span><kbd>⌘C</kbd></button>
+          <button className="xyq-node-context-item" type="button" role="menuitem" onClick={() => { taskNodeActions?.duplicateNode(id); setContextMenu(null); }}>{t("workflow.createDuplicate")}</button>
+          <button className="xyq-node-context-item" type="button" role="menuitem" aria-haspopup="menu" aria-expanded={contextMenu.submenu === "tags"} onMouseEnter={() => setContextMenu((current) => current ? { ...current, submenu: "tags" } : current)} onClick={() => setContextMenu((current) => current ? { ...current, submenu: "tags" } : current)}><span>{t("workflow.nodeTags")}</span><span className="xyq-node-context-chevron">›</span></button>
+          <button className="xyq-node-context-item" type="button" role="menuitem" aria-haspopup="menu" aria-expanded={contextMenu.submenu === "incoming"} onMouseEnter={() => setContextMenu((current) => current ? { ...current, submenu: "incoming" } : current)} onClick={() => setContextMenu((current) => current ? { ...current, submenu: "incoming" } : current)}><span>{t("workflow.nodeUses")}</span><span className="xyq-node-context-chevron">›</span></button>
+          <button className="xyq-node-context-item" type="button" role="menuitem" aria-haspopup="menu" aria-expanded={contextMenu.submenu === "outgoing"} onMouseEnter={() => setContextMenu((current) => current ? { ...current, submenu: "outgoing" } : current)} onClick={() => setContextMenu((current) => current ? { ...current, submenu: "outgoing" } : current)}><span>{t("workflow.nodeUsedBy")}</span><span className="xyq-node-context-chevron">›</span></button>
+          <button className="xyq-node-context-item" type="button" role="menuitem" disabled={!data.attachments.some((attachment) => attachment.kind === "image")} onClick={() => { taskNodeActions?.addNodeToAssets?.(id, "role"); setContextMenu(null); }}><span>{t("workflow.addToRoleAssets")}</span><span className="xyq-node-context-chevron">›</span></button>
+          <button className="xyq-node-context-item" type="button" role="menuitem" disabled={!data.attachments.some((attachment) => attachment.kind === "image" || attachment.kind === "video")} onClick={() => { taskNodeActions?.addNodeToAssets?.(id); setContextMenu(null); }}><span>{t("workflow.addToAssets")}</span><span className="xyq-node-context-chevron">›</span></button>
+          <button className="xyq-node-context-item is-destructive" type="button" role="menuitem" onClick={() => { taskNodeActions?.deleteNode(id); setContextMenu(null); }}><span>{t("workflow.deleteNode")}</span><kbd>Delete</kbd></button>
+          {contextMenu.submenu ? <div className="xyq-node-context-submenu" role="menu" aria-label={contextMenu.submenu === "tags" ? t("workflow.nodeTags") : contextMenu.submenu === "incoming" ? t("workflow.nodeUses") : t("workflow.nodeUsedBy")}>
+            {contextMenu.submenu === "tags" ? <>
+              {nodeTags.map((tag) => <button className="xyq-node-context-tag" key={tag} type="button" role="menuitemcheckbox" aria-checked="true" onClick={() => updateNodeTags(nodeTags.filter((item) => item !== tag))}><span>{tag}</span><span>✓</span></button>)}
+              <form className="xyq-node-context-tag-form" onSubmit={(event) => { event.preventDefault(); const tag = tagDraft.trim(); if (tag) updateNodeTags([...nodeTags, tag]); setTagDraft(""); }}><input value={tagDraft} onChange={(event) => setTagDraft(event.currentTarget.value)} onKeyDown={(event) => event.stopPropagation()} placeholder={t("workflow.addTagPlaceholder")} aria-label={t("workflow.addTagPlaceholder")} /><button type="submit" disabled={!tagDraft.trim()}>{t("workflow.addTag")}</button></form>
+            </> : contextMenu.submenu === "incoming" ? renderReferenceItems(referencedNodes) : renderReferenceItems(referencingNodes)}
+          </div> : null}
+        </div>, document.body
+      ) : null}
     </div>
   );
 }

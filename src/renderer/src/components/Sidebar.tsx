@@ -8,6 +8,7 @@ import { DropdownMenu, DropdownMenuItem } from "./ui/dropdown-menu";
 import { Icon } from "./ui/icon";
 import { IconButton } from "./ui/icon-button";
 import { ProjectItem } from "./ui/project-item";
+import { TooltipAnchor } from "./ui/tooltip";
 
 interface SidebarProps {
   recentProjects: ScatterProjectInfo[];
@@ -137,6 +138,7 @@ export function Sidebar({
 }: SidebarProps): ReactElement {
   const { t } = useI18n();
   const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const [projectDrawerOpen, setProjectDrawerOpen] = useState(false);
   const [draggedProjectPath, setDraggedProjectPath] = useState<string | null>(null);
   const [draggedCanvasKey, setDraggedCanvasKey] = useState<string | null>(null);
   const [canvasOrderPreview, setCanvasOrderPreview] = useState<{ projectPath: string; canvasIds: string[] } | null>(null);
@@ -159,6 +161,19 @@ export function Sidebar({
     if (!activePath) return;
     setExpandedProjectPaths((current) => current.has(activePath) ? current : new Set([...current, activePath]));
   }, [activePath]);
+
+  useEffect(() => {
+    if (!projectDrawerOpen) return;
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") setProjectDrawerOpen(false);
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [projectDrawerOpen]);
+
+  useEffect(() => {
+    if (collapsed) setProjectDrawerOpen(false);
+  }, [collapsed]);
 
   useEffect(() => {
     if (!renameTarget) return;
@@ -390,50 +405,71 @@ export function Sidebar({
     }
     if (project.missing) return;
     onOpenRecent(project.path, canvasId);
+    setProjectDrawerOpen(false);
   }
 
   return (
-    <aside className="sidebar" aria-hidden={collapsed} inert={collapsed}>
+    <aside className={`sidebar ${projectDrawerOpen ? "has-project-drawer" : ""}`} aria-hidden={collapsed} inert={collapsed}>
       <div className="sidebar-actions">
-        <button className="sidebar-action-item" type="button" onClick={() => onCreateCanvas(activePath)}>
-          <Icon name="chat-compose" size={16} />
-          <span className="sidebar-action-label">{t("sidebar.newCanvas")}</span>
-        </button>
-        <button className="sidebar-action-item" type="button" onClick={onOpenSearch}>
-          <Icon name="search" size={16} />
-          <span className="sidebar-action-label">{t("sidebar.search")}</span>
-        </button>
-        <button
-          className={`sidebar-action-item ${achievementsActive ? "is-selected" : ""}`}
-          type="button"
-          aria-pressed={achievementsActive}
-          onClick={onOpenAchievements}
-        >
-          <Icon name="lightbulb-glow" size={16} />
-          <span className="sidebar-action-label">{t("sidebar.achievements")}</span>
-        </button>
-        <button className={`sidebar-action-item ${resultsActive ? "is-selected" : ""}`} type="button" aria-pressed={resultsActive} onClick={onOpenResults}>
-          <Icon name="image-square" size={16} />
-          <span className="sidebar-action-label">{t("sidebar.results")}</span>
-        </button>
-        <button className="sidebar-action-item" type="button" onClick={onOpenSettings}>
-          <Icon name="settings-cog" size={16} />
-          <span className="sidebar-action-label">{t("sidebar.settings")}</span>
-        </button>
+        <TooltipAnchor label={t("sidebar.newCanvas")} side="right" align="start">
+          <button className="sidebar-action-item" type="button" aria-label={t("sidebar.newCanvas")} onClick={() => { setProjectDrawerOpen(false); onCreateCanvas(activePath); }}>
+            <Icon name="chat-compose" size={20} />
+            <span className="sidebar-action-label">{t("sidebar.newCanvas")}</span>
+          </button>
+        </TooltipAnchor>
+        <TooltipAnchor label={t("sidebar.projectList")} side="right" align="start">
+          <button className={`sidebar-action-item ${projectDrawerOpen ? "is-selected" : ""}`} type="button" aria-label={t("sidebar.projectList")} aria-expanded={projectDrawerOpen} aria-controls="sidebar-project-drawer" onClick={() => setProjectDrawerOpen((open) => !open)}>
+            <Icon name="folder-open" size={20} />
+            <span className="sidebar-action-label">{t("sidebar.projectList")}</span>
+          </button>
+        </TooltipAnchor>
+        <TooltipAnchor label={t("sidebar.search")} side="right" align="start">
+          <button className="sidebar-action-item" type="button" aria-label={t("sidebar.search")} onClick={() => { setProjectDrawerOpen(false); onOpenSearch(); }}>
+            <Icon name="search" size={20} />
+            <span className="sidebar-action-label">{t("sidebar.search")}</span>
+          </button>
+        </TooltipAnchor>
+        <TooltipAnchor label={t("sidebar.achievements")} side="right" align="start">
+          <button
+            className={`sidebar-action-item ${achievementsActive ? "is-selected" : ""}`}
+            type="button"
+            aria-label={t("sidebar.achievements")}
+            aria-pressed={achievementsActive}
+            onClick={() => { setProjectDrawerOpen(false); onOpenAchievements(); }}
+          >
+            <Icon name="lightbulb-glow" size={20} />
+            <span className="sidebar-action-label">{t("sidebar.achievements")}</span>
+          </button>
+        </TooltipAnchor>
+        <TooltipAnchor label={t("sidebar.results")} side="right" align="start">
+          <button className={`sidebar-action-item ${resultsActive ? "is-selected" : ""}`} type="button" aria-label={t("sidebar.results")} aria-pressed={resultsActive} onClick={() => { setProjectDrawerOpen(false); onOpenResults?.(); }}>
+            <Icon name="image-square" size={20} />
+            <span className="sidebar-action-label">{t("sidebar.results")}</span>
+          </button>
+        </TooltipAnchor>
+        <TooltipAnchor label={t("sidebar.settings")} side="right" align="start">
+          <button className="sidebar-action-item" type="button" aria-label={t("sidebar.settings")} onClick={() => { setProjectDrawerOpen(false); onOpenSettings(); }}>
+            <Icon name="settings-cog" size={20} />
+            <span className="sidebar-action-label">{t("sidebar.settings")}</span>
+          </button>
+        </TooltipAnchor>
       </div>
 
-      <div className="sidebar-section-heading">
-        <span className="sidebar-section-title">{t("sidebar.projectList")}</span>
-        <IconButton
-          className="sidebar-add-project"
-          filled={false}
-          icon="plus-lg"
-          size="sm"
-          aria-label={t("sidebar.addProject")}
-          onClick={onCreateProject}
-        />
-      </div>
-      <div className="project-list">
+      {projectDrawerOpen ? <button className="sidebar-project-scrim" type="button" aria-label={t("sidebar.closeProjects")} onClick={() => setProjectDrawerOpen(false)} /> : null}
+      <div className={`sidebar-project-drawer ${projectDrawerOpen ? "is-open" : ""}`} id="sidebar-project-drawer" aria-hidden={!projectDrawerOpen} inert={!projectDrawerOpen}>
+        <div className="sidebar-section-heading">
+          <span className="sidebar-section-title">{t("sidebar.projectList")}</span>
+          <IconButton
+            className="sidebar-add-project"
+            filled={false}
+            icon="plus-lg"
+            size="sm"
+            aria-label={t("sidebar.addProject")}
+            onClick={onCreateProject}
+          />
+          <IconButton className="sidebar-close-projects" filled={false} icon="x" size="sm" aria-label={t("sidebar.closeProjects")} onClick={() => setProjectDrawerOpen(false)} />
+        </div>
+        <div className="project-list">
         {standaloneProjects.length > 0 ? (
           <section className="sidebar-standalone-canvas-section" aria-label={t("sidebar.standaloneCanvases")}>
             <div className="sidebar-standalone-canvas-heading">{t("sidebar.standaloneCanvases")}</div>
@@ -599,6 +635,7 @@ export function Sidebar({
           ) : null}
           </Fragment>
         ))}
+        </div>
       </div>
 
       <RadixDialog.Root open={Boolean(renameTarget)} onOpenChange={(open) => { if (!open) setRenameTarget(null); }}>

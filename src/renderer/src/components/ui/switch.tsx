@@ -4,15 +4,17 @@ interface SwitchProps {
   checked: boolean;
   onCheckedChange: (checked: boolean) => void;
   label?: string;
+  disabled?: boolean;
 }
 
-export function Switch({ checked, onCheckedChange, label }: SwitchProps): ReactElement {
+export function Switch({ checked, onCheckedChange, label, disabled = false }: SwitchProps): ReactElement {
   function stopCanvasEvent(event: MouseEvent | PointerEvent): void {
     event.stopPropagation();
   }
 
   function toggleFromLabel(event: MouseEvent<HTMLSpanElement>): void {
     event.stopPropagation();
+    if (disabled) return;
     if (event.target instanceof HTMLElement && event.target.closest(".switch-root")) return;
     onCheckedChange(!checked);
   }
@@ -27,11 +29,12 @@ export function Switch({ checked, onCheckedChange, label }: SwitchProps): ReactE
         data-state={checked ? "checked" : "unchecked"}
         aria-checked={checked}
         aria-label={label}
+        disabled={disabled}
         onPointerDown={stopCanvasEvent}
         onMouseDown={stopCanvasEvent}
         onClick={(event) => {
           event.stopPropagation();
-          onCheckedChange(!checked);
+          if (!disabled) onCheckedChange(!checked);
         }}
       >
         <span className="switch-thumb" aria-hidden="true" />

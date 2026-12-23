@@ -1,12 +1,15 @@
 import { useEffect, useState } from "react";
-import type { ReactElement } from "react";
+import type { ReactElement, RefObject } from "react";
 import * as RadixDropdownMenu from "@radix-ui/react-dropdown-menu";
 import type { WorkflowNodeKind } from "../../../shared/types";
+import { useI18n } from "../lib/i18n";
+import type { TranslationKey } from "../lib/translations";
 import { shortcuts } from "../lib/shortcuts";
 import { DropdownMenu, DropdownMenuItem } from "./ui/dropdown-menu";
 import { Icon } from "./ui/icon";
 import { IconButton } from "./ui/icon-button";
 import { TooltipAnchor } from "./ui/tooltip";
+import { CanvasTutorialDialog } from "./CanvasTutorialDialog";
 
 /**
  * Xiaoyunque-style bottom toolbar + add-node panel.
@@ -20,36 +23,46 @@ import { TooltipAnchor } from "./ui/tooltip";
 
 export interface XyqToolbarLabels {
   selectTool: string;
-  panTool: string;
-  fit: string;
-  undo: string;
-  redo: string;
+  resetCanvas: string;
   zoom: string;
-  results: string;
-  presets: string;
-  history: string;
+  toolbox: string;
+  tutorial: string;
+  shortcuts: string;
+  hideEdges: string;
+  arrangeCanvas: string;
+  roleSceneVisibility: string;
+  minimap: string;
+  snapToGrid: string;
+  touchpadMode: string;
+  mouseMode: string;
 }
 
 export interface XyqToolbarProps {
   canvasTool: "select" | "pan" | "section";
   spacePanActive: boolean;
-  panModeActive: boolean;
   onSelectTool: () => void;
-  onPanTool: () => void;
-  onFitCanvas: () => void;
-  canUndo: boolean;
-  canRedo: boolean;
-  onUndo: () => void;
-  onRedo: () => void;
+  onResetCanvas: () => void;
   zoomPercent: number;
+  zoomPercentLabelRef: RefObject<HTMLSpanElement | null>;
   viewportZoom: number;
   onZoomChange: (value: number) => void;
   onAddNode: (kind: WorkflowNodeKind) => void;
+  onAddCanvasAsset: (category: "role" | "scene") => void;
   /** workflowNodeMenuOptions from App.tsx (already without media-reference). */
   nodeMenuOptions: Array<[WorkflowNodeKind, string]>;
-  onOpenResults: () => void;
-  onOpenPresets: () => void;
-  onOpenHistory: () => void;
+  onOpenToolbox: () => void;
+  hideEdges: boolean;
+  onToggleHideEdges: () => void;
+  onArrangeCanvas: () => void;
+  showRoleScene: boolean;
+  onToggleRoleScene: () => void;
+  showMinimap: boolean;
+  onToggleMinimap: () => void;
+  snapToGrid: boolean;
+  onToggleSnapToGrid: () => void;
+  touchpadMode: boolean;
+  onSetTouchpadMode: (enabled: boolean) => void;
+  onOpenShortcuts: () => void;
   labels: XyqToolbarLabels;
 }
 
@@ -65,50 +78,54 @@ const XYQ_ZOOM_OPTIONS = [
 ];
 
 interface XyqNewNodeOption {
-  // The four kinds live in the WorkflowNodeKind union in shared/types.ts
-  // (added by the parallel node worker). addNode() still has no titles or
-  // dedicated defaults/rendering for them yet, so until that work lands a
-  // click creates a node via the generic createWorkflowNode fallback.
-  kind: WorkflowNodeKind;
+  kind?: WorkflowNodeKind;
+  assetCategory?: "role" | "scene";
   icon: string;
-  label: string;
-  subtitle?: string;
+  labelKey: TranslationKey;
+  subtitleKey?: TranslationKey;
 }
 
 const XYQ_NEW_NODE_OPTIONS: XyqNewNodeOption[] = [
-  {
-    kind: "image-generation",
-    icon: "xyq-image",
-    label: "图片",
-    subtitle: "分镜图、角色或场景设计"
-  },
-  { kind: "video-generation", icon: "xyq-video", label: "视频" },
-  { kind: "audio-generation", icon: "xyq-audio", label: "音频" },
-  { kind: "text-note", icon: "xyq-text", label: "文本" }
+  { assetCategory: "role", icon: "xyq-role", labelKey: "canvas.roleAssetNode", subtitleKey: "canvas.roleAssetNodeDescription" },
+  { assetCategory: "scene", icon: "xyq-scene", labelKey: "canvas.sceneAssetNode" },
+  { kind: "director-desk", icon: "xyq-3d", labelKey: "workflow.directorDeskNode" },
+  { kind: "text-note", icon: "xyq-text", labelKey: "workflow.textNoteNode" },
+  { kind: "image-generation", icon: "xyq-image", labelKey: "workflow.imageGenerationNode" },
+  { kind: "video-generation", icon: "xyq-video", labelKey: "workflow.videoGenerationNode" },
+  { kind: "audio-generation", icon: "xyq-audio", labelKey: "workflow.audioGenerationNode" },
+  { kind: "multitrack-editor", icon: "xyq-multitrack", labelKey: "workflow.multitrackEditorNode" }
 ];
 
 export function XyqToolbar({
   canvasTool,
   spacePanActive,
-  panModeActive,
   onSelectTool,
-  onPanTool,
-  onFitCanvas,
-  canUndo,
-  canRedo,
-  onUndo,
-  onRedo,
+  onResetCanvas,
   zoomPercent,
+  zoomPercentLabelRef,
   viewportZoom,
   onZoomChange,
   onAddNode,
+  onAddCanvasAsset,
   nodeMenuOptions,
-  onOpenResults,
-  onOpenPresets,
-  onOpenHistory,
+  onOpenToolbox,
+  hideEdges,
+  onToggleHideEdges,
+  onArrangeCanvas,
+  showRoleScene,
+  onToggleRoleScene,
+  showMinimap,
+  onToggleMinimap,
+  snapToGrid,
+  onToggleSnapToGrid,
+  touchpadMode,
+  onSetTouchpadMode,
+  onOpenShortcuts,
   labels
 }: XyqToolbarProps): ReactElement {
+  const { t } = useI18n();
   const [addPanelOpen, setAddPanelOpen] = useState(false);
+  const [tutorialOpen, setTutorialOpen] = useState(false);
 
   useEffect(() => {
     if (!addPanelOpen) return;
@@ -121,8 +138,9 @@ export function XyqToolbar({
 
   const selectActive = canvasTool === "select" && !spacePanActive;
   const toggleAddPanel = (): void => setAddPanelOpen((open) => !open);
-  const createNode = (kind: WorkflowNodeKind): void => {
-    onAddNode(kind);
+  const createNode = (option: XyqNewNodeOption): void => {
+    if (option.assetCategory) onAddCanvasAsset(option.assetCategory);
+    else if (option.kind) onAddNode(option.kind);
     setAddPanelOpen(false);
   };
 
@@ -138,79 +156,35 @@ export function XyqToolbar({
       ) : null}
       <div className="xyq-toolbar-root">
         <div className="xyq-toolbar" role="toolbar" aria-label="画布工具栏">
-          <TooltipAnchor label="添加工作流节点" shortcut={shortcuts.addNode}>
-            <IconButton
-              className={`xyq-toolbar-button ${addPanelOpen ? "is-open" : ""}`}
-              filled={false}
-              icon="xyq-plus"
-              size="lg"
-              aria-label="添加工作流节点"
-              aria-expanded={addPanelOpen}
-              onClick={toggleAddPanel}
-            />
+          <TooltipAnchor label={labels.resetCanvas}>
+            <IconButton className="xyq-toolbar-button" filled={false} icon="xyq-reset" size="lg" iconSize={20} aria-label={labels.resetCanvas} onClick={onResetCanvas} />
           </TooltipAnchor>
-          <span className="xyq-toolbar-divider" aria-hidden="true" />
-          <TooltipAnchor label={labels.selectTool} shortcut={shortcuts.selectTool}>
-            <IconButton
-              className={`xyq-toolbar-button ${selectActive ? "is-selected" : ""}`}
-              filled={false}
-              icon="xyq-select"
-              size="lg"
-              aria-label={labels.selectTool}
-              aria-pressed={selectActive}
-              onClick={onSelectTool}
-            />
+          <TooltipAnchor label={labels.hideEdges}>
+            <IconButton className={`xyq-toolbar-button ${hideEdges ? "is-selected" : ""}`} filled={false} icon="xyq-hide-edges" size="lg" iconSize={20} aria-label={labels.hideEdges} aria-pressed={hideEdges} onClick={onToggleHideEdges} />
           </TooltipAnchor>
-          <TooltipAnchor label={labels.panTool} shortcut={shortcuts.panTool}>
-            <IconButton
-              className={`xyq-toolbar-button ${panModeActive ? "is-selected" : ""}`}
-              filled={false}
-              icon="xyq-pan"
-              size="lg"
-              aria-label={labels.panTool}
-              aria-pressed={panModeActive}
-              onClick={onPanTool}
-            />
+          <TooltipAnchor label={labels.arrangeCanvas}>
+            <IconButton className="xyq-toolbar-button" filled={false} icon="xyq-arrange" size="lg" iconSize={20} aria-label={labels.arrangeCanvas} onClick={onArrangeCanvas} />
           </TooltipAnchor>
-          <TooltipAnchor label={labels.fit} shortcut={shortcuts.fitCanvas}>
-            <IconButton
-              className="xyq-toolbar-button"
-              filled={false}
-              icon="xyq-fit"
-              size="lg"
-              aria-label={labels.fit}
-              onClick={onFitCanvas}
-            />
+          <TooltipAnchor label={labels.roleSceneVisibility}>
+            <IconButton className={`xyq-toolbar-button ${showRoleScene ? "is-selected" : ""}`} filled={false} icon="xyq-role-scene" size="lg" iconSize={20} aria-label={labels.roleSceneVisibility} aria-pressed={showRoleScene} onClick={onToggleRoleScene} />
           </TooltipAnchor>
-          <span className="xyq-toolbar-divider" aria-hidden="true" />
-          <TooltipAnchor label={labels.undo} shortcut={shortcuts.undo}>
-            <IconButton
-              className="xyq-toolbar-button"
-              filled={false}
-              icon="xyq-undo"
-              size="lg"
-              aria-label={labels.undo}
-              disabled={!canUndo}
-              onClick={onUndo}
-            />
+          <TooltipAnchor label={labels.minimap}>
+            <IconButton className={`xyq-toolbar-button ${showMinimap ? "is-selected" : ""}`} filled={false} icon="xyq-minimap" size="lg" iconSize={20} aria-label={labels.minimap} aria-pressed={showMinimap} onClick={onToggleMinimap} />
           </TooltipAnchor>
-          <TooltipAnchor label={labels.redo} shortcut={shortcuts.redo}>
-            <IconButton
-              className="xyq-toolbar-button"
-              filled={false}
-              icon="xyq-redo"
-              size="lg"
-              aria-label={labels.redo}
-              disabled={!canRedo}
-              onClick={onRedo}
-            />
+          <TooltipAnchor label={labels.snapToGrid}>
+            <IconButton className={`xyq-toolbar-button ${snapToGrid ? "is-selected" : ""}`} filled={false} icon="xyq-snap-grid" size="lg" iconSize={20} aria-label={labels.snapToGrid} aria-pressed={snapToGrid} onClick={onToggleSnapToGrid} />
           </TooltipAnchor>
-          <span className="xyq-toolbar-divider" aria-hidden="true" />
+          <TooltipAnchor label={labels.touchpadMode}>
+            <IconButton className={`xyq-toolbar-button ${touchpadMode ? "is-selected" : ""}`} filled={false} icon="xyq-touchpad" size="lg" iconSize={20} aria-label={labels.touchpadMode} aria-pressed={touchpadMode} onClick={() => onSetTouchpadMode(true)} />
+          </TooltipAnchor>
+          <TooltipAnchor label={labels.mouseMode}>
+            <IconButton className={`xyq-toolbar-button ${!touchpadMode ? "is-selected" : ""}`} filled={false} icon="xyq-mouse" size="lg" iconSize={20} aria-label={labels.mouseMode} aria-pressed={!touchpadMode} onClick={() => onSetTouchpadMode(false)} />
+          </TooltipAnchor>
           <TooltipAnchor label={labels.zoom}>
             <RadixDropdownMenu.Root>
               <RadixDropdownMenu.Trigger asChild>
                 <button className="xyq-zoom-trigger" type="button" aria-label={labels.zoom}>
-                  <span>{zoomPercent}%</span>
+                  <span ref={zoomPercentLabelRef}>{zoomPercent}%</span>
                   <Icon name="xyq-chevron-down" size={12} />
                 </button>
               </RadixDropdownMenu.Trigger>
@@ -245,46 +219,53 @@ export function XyqToolbar({
               onClick={toggleAddPanel}
             >
               <span className={`xyq-add-toggle-icon ${addPanelOpen ? "is-open" : ""}`} aria-hidden="true">
-                <Icon name="xyq-plus" size={16} />
+                <Icon name="xyq-add" size={16} />
               </span>
             </button>
           </TooltipAnchor>
-          <TooltipAnchor label={labels.results}>
+          <TooltipAnchor label={labels.toolbox}>
             <IconButton
-              className="xyq-toolbar-button"
+              className="xyq-toolbar-button xyq-toolbox-button"
               filled={false}
-              icon="xyq-cube"
+              icon="xyq-toolbox"
               size="lg"
-              aria-label={labels.results}
-              onClick={onOpenResults}
+              iconSize={20}
+              aria-label={labels.toolbox}
+              onClick={() => {
+                setAddPanelOpen(false);
+                onOpenToolbox();
+              }}
             />
           </TooltipAnchor>
-          <TooltipAnchor label={labels.presets}>
+          <TooltipAnchor label={labels.tutorial}>
             <IconButton
-              className="xyq-toolbar-button"
+              className="xyq-toolbar-button xyq-tutorial-button"
               filled={false}
-              icon="xyq-book"
+              icon="xyq-tutorial"
               size="lg"
-              aria-label={labels.presets}
-              onClick={onOpenPresets}
+              iconSize={20}
+              aria-label={labels.tutorial}
+              onClick={() => setTutorialOpen(true)}
             />
           </TooltipAnchor>
-          <TooltipAnchor label={labels.history}>
+          <TooltipAnchor label={labels.shortcuts}>
             <IconButton
-              className="xyq-toolbar-button"
+              className="xyq-toolbar-button xyq-shortcuts-button"
               filled={false}
-              icon="xyq-list"
+              icon="xyq-shortcuts"
               size="lg"
-              aria-label={labels.history}
-              onClick={onOpenHistory}
+              iconSize={20}
+              aria-label={labels.shortcuts}
+              onClick={onOpenShortcuts}
             />
           </TooltipAnchor>
           <TooltipAnchor label={labels.selectTool} shortcut={shortcuts.selectTool}>
             <IconButton
-              className={`xyq-toolbar-button ${selectActive ? "is-selected" : ""}`}
+              className={`xyq-toolbar-button xyq-pointer-button ${selectActive ? "is-selected" : ""}`}
               filled={false}
-              icon="xyq-cursor"
+              icon="xyq-pointer"
               size="lg"
+              iconSize={20}
               aria-label={labels.selectTool}
               aria-pressed={selectActive}
               onClick={onSelectTool}
@@ -293,34 +274,32 @@ export function XyqToolbar({
         </div>
 
         {addPanelOpen ? (
-          <div className="xyq-add-panel" role="dialog" aria-label="添加节点">
-            <div className="xyq-add-panel-title">添加节点</div>
+          <div className="xyq-add-panel" role="dialog" aria-label={t("canvas.addNode")}>
             <div className="xyq-add-panel-list">
               {XYQ_NEW_NODE_OPTIONS.map((option) => (
                 <button
-                  key={option.kind}
+                  key={option.assetCategory || option.kind}
                   type="button"
                   className="xyq-add-panel-row"
-                  onClick={() => createNode(option.kind)}
+                  onClick={() => createNode(option)}
                 >
                   <span className="xyq-add-panel-row-icon" aria-hidden="true">
                     <Icon name={option.icon} size={18} />
                   </span>
                   <span className="xyq-add-panel-row-copy">
-                    <span className="xyq-add-panel-row-label">{option.label}</span>
-                    {option.subtitle ? (
-                      <span className="xyq-add-panel-row-subtitle">{option.subtitle}</span>
-                    ) : null}
+                    <span className="xyq-add-panel-row-label">{t(option.labelKey)}</span>
+                    {option.subtitleKey ? <span className="xyq-add-panel-row-subtitle">{t(option.subtitleKey)}</span> : null}
                   </span>
                 </button>
               ))}
               <span className="xyq-add-panel-divider" aria-hidden="true" />
-              {nodeMenuOptions.map(([kind, label]) => (
+              <div className="xyq-add-panel-section-label">{t("canvas.scatterNodes")}</div>
+              {nodeMenuOptions.filter(([kind]) => kind !== "director-desk" && kind !== "multitrack-editor").map(([kind, label]) => (
                 <button
                   key={kind}
                   type="button"
                   className="xyq-add-panel-row"
-                  onClick={() => createNode(kind)}
+                  onClick={() => { onAddNode(kind); setAddPanelOpen(false); }}
                 >
                   <span className="xyq-add-panel-row-copy">
                     <span className="xyq-add-panel-row-label">{label}</span>
@@ -331,6 +310,7 @@ export function XyqToolbar({
           </div>
         ) : null}
       </div>
+      <CanvasTutorialDialog open={tutorialOpen} onOpenChange={setTutorialOpen} />
     </>
   );
 }

@@ -24,6 +24,8 @@ export interface NodeRuntimeActions {
   createVideoInputForVideoProcessing?: (nodeId: string) => void;
   createMediaInputForFirstFrameReplace?: (nodeId: string, mediaKind: "image" | "video") => void;
   duplicateNode: (nodeId: string) => void;
+  copyNodeToClipboard?: (nodeId: string) => void;
+  addNodeToAssets?: (nodeId: string, category?: "role" | "scene") => void;
   deleteNode: (nodeId: string) => void;
   runNode: (nodeId: string, mode: RunMode, promptOutputPath?: string) => Promise<boolean>;
   runPromptNode?: (nodeId: string) => Promise<void>;
@@ -43,6 +45,7 @@ export interface NodeRuntimeActions {
   stopViggleSwapDemo?: (nodeId: string) => void;
   restoreAndRetryGeneration?: (resultNodeId: string) => Promise<void>;
   selectCanvasNode?: (nodeId: string) => void;
+  navigateToCanvasNode?: (nodeId: string, returnNodeId: string) => void;
   openNodeDetail?: (nodeId: string) => void;
   openVigglePresets?: (nodeId: string) => void;
   /** Update the alias for a connected material within this task; syncs body tokens. */

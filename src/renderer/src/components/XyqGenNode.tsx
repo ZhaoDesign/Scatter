@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactElement, type RefObject } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactElement, type RefObject } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type {
   PixverseCapabilityValue,
@@ -208,7 +208,7 @@ function enumOptions(spec: { enum?: PixverseCapabilityValue[] } | undefined, fal
 }
 
 /** Try-row icons for the video card (Figma 5014-5314): image-to-video, first/last frame, reference remake. */
-const VIDEO_TRY_ICONS = ["image-square, picture, library.svg", "video", "arrow-rotate-cw"];
+const VIDEO_TRY_ICONS = ["xyq-video-try-image", "xyq-video-try-frames", "xyq-video-try-remake"];
 
 type VideoReferenceThumb = {
   key: string;
@@ -275,7 +275,7 @@ function VideoModelMenu(props: {
             aria-checked={model.id === selectedId}
             onClick={() => onSelect(model.id)}
           >
-            <span className="xyq-video-model-row-icon"><Icon name="xyq-cube" size={16} /></span>
+            <span className="xyq-video-model-row-icon"><Icon name="ai-model" size={16} /></span>
             <span className="xyq-video-model-row-text">
               <span className="xyq-video-model-row-name">{model.displayName}</span>
               {model.description ? <span className="xyq-video-model-row-desc">{model.description}</span> : null}
@@ -491,6 +491,12 @@ function VideoPromptPanel(props: {
   onCameraChange: (value: string) => void;
   audio: boolean;
   onAudioChange: (checked: boolean) => void;
+  offPeak: boolean;
+  offPeakSupported: boolean;
+  onOffPeakChange: (checked: boolean) => void;
+  multiShot: boolean;
+  multiShotSupported: boolean;
+  onMultiShotChange: (checked: boolean) => void;
   relax: boolean;
   onRelaxChange: (checked: boolean) => void;
   canRun: boolean;
@@ -510,7 +516,10 @@ function VideoPromptPanel(props: {
     durationSeconds, durationOptions, onDurationChange,
     count, countOptions, onCountChange,
     cameraValue, cameraOptions, cameraSupported, onCameraChange,
-    audio, onAudioChange, relax, onRelaxChange,
+    audio, onAudioChange,
+    offPeak, offPeakSupported, onOffPeakChange,
+    multiShot, multiShotSupported, onMultiShotChange,
+    relax, onRelaxChange,
     canRun, hasPrompt, onRun
   } = props;
   return (
@@ -544,7 +553,7 @@ function VideoPromptPanel(props: {
       />
       <div className="xyq-video-toolbar">
         <button type="button" className="xyq-video-toolbar-button" title={t("xyqGen.promptAddReference")} aria-label={t("xyqGen.promptAddReference")} onClick={onAddReference}>
-          <Icon name="xyq-plus" size={16} />
+          <Icon name="plus" size={16} />
         </button>
         <button type="button" className="xyq-video-toolbar-button" title={t("xyqGen.promptMention")} aria-label={t("xyqGen.promptMention")} onClick={onMention}>
           <Icon name="xyq-at" size={16} />
@@ -588,6 +597,12 @@ function VideoPromptPanel(props: {
         <span className="xyq-video-toolbar-switch" title={t("workflow.pixverseAudio")}>
           <Icon name="voice-5-bars, soundwave.svg" size={16} />
           <Switch label={t("workflow.pixverseAudio")} checked={audio} onCheckedChange={onAudioChange} />
+        </span>
+        <span className="xyq-video-toolbar-switch" title={t("workflow.pixverseOffPeak")}>
+          <Switch label={t("workflow.pixverseOffPeak")} checked={offPeak} disabled={disabled || !offPeakSupported} onCheckedChange={onOffPeakChange} />
+        </span>
+        <span className="xyq-video-toolbar-switch" title={t("workflow.pixverseMultiShot")}>
+          <Switch label={t("workflow.pixverseMultiShot")} checked={multiShot} disabled={disabled || !multiShotSupported} onCheckedChange={onMultiShotChange} />
         </span>
         <span className="xyq-video-toolbar-switch" title={t("workflow.pixverseRelaxMode")}>
           <Switch label={t("workflow.pixverseRelaxMode")} checked={relax} onCheckedChange={onRelaxChange} />
@@ -635,222 +650,6 @@ function VideoPromptPanel(props: {
         />
       ) : null}
     </div>
-  );
-}
-
-function VideoConfigSelectRow(props: {
-  label: string;
-  value: string;
-  options: Array<{ value: string; label: string }>;
-  disabled?: boolean;
-  onChange: (value: string) => void;
-}): ReactElement {
-  const { label, value, options, disabled, onChange } = props;
-  return (
-    <label className="xyq-video-config-field">
-      <span className="xyq-video-config-field-label">{label}</span>
-      <select
-        className="xyq-video-config-select nodrag"
-        value={value}
-        disabled={disabled}
-        onChange={(event) => onChange(event.currentTarget.value)}
-      >
-        {options.map((option) => (
-          <option key={option.value} value={option.value}>{option.label}</option>
-        ))}
-      </select>
-    </label>
-  );
-}
-
-/**
- * "视频生成" parameter panel (Figma: the standalone white card directly below
- * the 844px input box, ~495x540px). It floats beside the video node: hover
- * shows it transiently, clicking the node pins it, Esc / clicking elsewhere
- * closes a pinned panel. Every control writes to the same
- * node.data.pixverseSettings the run path reads, so a change here takes
- * effect on the next run exactly when the PixVerse capability spec carries
- * that parameter; multi-shot / off-peak / seed are stored the same way but
- * are badged when the capability spec has no flag for them, instead of
- * pretending the run will honour them.
- */
-function VideoGenerationConfigPanel(props: {
-  modelId: string;
-  modelOptions: Array<{ value: string; label: string }>;
-  modelLoading: boolean;
-  onModelChange: (value: string) => void;
-  quality: string;
-  qualityOptions: string[];
-  onQualityChange: (value: string) => void;
-  count: number;
-  countOptions: number[];
-  onCountChange: (value: number) => void;
-  duration: string;
-  durationOptions: string[];
-  onDurationChange: (value: string) => void;
-  aspectRatio: string;
-  aspectRatioOptions: string[];
-  onAspectRatioChange: (value: string) => void;
-  seedDraft: string;
-  onSeedDraftChange: (value: string) => void;
-  onSeedCommit: () => void;
-  seedSupported: boolean;
-  seedSaved: boolean;
-  audio: boolean;
-  onAudioChange: (checked: boolean) => void;
-  relax: boolean;
-  onRelaxChange: (checked: boolean) => void;
-  multiShot: boolean;
-  multiShotSupported: boolean;
-  multiShotSaved: boolean;
-  onMultiShotChange: (checked: boolean) => void;
-  offPeak: boolean;
-  offPeakSupported: boolean;
-  offPeakSaved: boolean;
-  onOffPeakChange: (checked: boolean) => void;
-  capabilitiesFailed: boolean;
-  videoMethod: string;
-  modelDisplayName: string;
-  videoItems: Array<{ alias: string; name: string }>;
-  imageItems: Array<{ alias: string; name: string }>;
-  running: boolean;
-  canRun: boolean;
-  onRun: () => void;
-  runLabel: string;
-  onClose: () => void;
-}): ReactElement {
-  const { t } = useI18n();
-  const {
-    modelId, modelOptions, modelLoading, onModelChange,
-    quality, qualityOptions, onQualityChange,
-    count, countOptions, onCountChange,
-    duration, durationOptions, onDurationChange,
-    aspectRatio, aspectRatioOptions, onAspectRatioChange,
-    seedDraft, onSeedDraftChange, onSeedCommit, seedSupported, seedSaved,
-    audio, onAudioChange, relax, onRelaxChange,
-    multiShot, multiShotSupported, multiShotSaved, onMultiShotChange,
-    offPeak, offPeakSupported, offPeakSaved, onOffPeakChange,
-    capabilitiesFailed, videoMethod, modelDisplayName,
-    videoItems, imageItems,
-    running, canRun, onRun, runLabel, onClose
-  } = props;
-  const connectedCount = videoItems.length + imageItems.length;
-  const methodLabel = videoMethod === "reference" ? t("workflow.pixverseVideoReference") : t("workflow.pixverseVideoCreate");
-  return (
-    <section className="xyq-video-config-panel nodrag nopan nowheel" role="dialog" aria-label={t("xyqGen.videoConfigTitle")}>
-      <header className="xyq-video-config-header">
-        <Icon name="camera" size={18} />
-        <h3>{t("xyqGen.videoConfigTitle")}</h3>
-        <span className="xyq-video-config-header-actions">
-          <button type="button" className="xyq-video-config-icon-button" onClick={onRun} disabled={!canRun} aria-label={runLabel}>
-            <Icon name="play-1" size={16} />
-          </button>
-          <button type="button" className="xyq-video-config-icon-button" onClick={onClose} aria-label={t("xyqGen.videoConfigClose")}>
-            <Icon name="dots-horizontal" size={16} />
-          </button>
-        </span>
-      </header>
-      <div className="xyq-video-config-chips">
-        <span className="xyq-video-config-chip">{t("xyqGen.videoChip")}</span>
-        <span className="xyq-video-config-chip">{methodLabel}</span>
-        {modelDisplayName ? <span className="xyq-video-config-chip">{modelDisplayName}</span> : null}
-      </div>
-      <div className="xyq-video-config-chips">
-        <span className="xyq-video-config-chip">{t("xyqGen.videoChip")}</span>
-        {modelDisplayName ? <span className="xyq-video-config-chip">{modelDisplayName}</span> : null}
-      </div>
-      <div className="xyq-video-config-fields">
-        {capabilitiesFailed ? <p className="xyq-video-config-note" role="status">{t("xyqGen.capabilitiesFailed")}</p> : null}
-        <VideoConfigSelectRow
-          label={t("xyqGen.model")}
-          value={modelId}
-          options={modelOptions}
-          disabled={running || modelLoading || !modelOptions.length}
-          onChange={onModelChange}
-        />
-        <VideoConfigSelectRow
-          label={t("xyqGen.resolution")}
-          value={qualityOptions.includes(quality) ? quality : qualityOptions[0] || ""}
-          options={qualityOptions.map((option) => ({ value: option, label: option.toUpperCase() }))}
-          disabled={running || !qualityOptions.length}
-          onChange={onQualityChange}
-        />
-        <VideoConfigSelectRow
-          label={t("workflow.pixverseCount")}
-          value={String(count)}
-          options={countOptions.map((option) => ({ value: String(option), label: String(option) }))}
-          disabled={running || !countOptions.length}
-          onChange={(value) => onCountChange(Number(value))}
-        />
-        <VideoConfigSelectRow
-          label={t("xyqGen.duration")}
-          value={durationOptions.includes(duration) ? duration : durationOptions[0] || ""}
-          options={durationOptions.map((option) => ({
-            value: option,
-            label: option === "auto" ? t("workflow.pixverseAuto") : t("xyqGen.durationSeconds", { seconds: Number(option) })
-          }))}
-          disabled={running || !durationOptions.length}
-          onChange={onDurationChange}
-        />
-        <VideoConfigSelectRow
-          label={t("xyqGen.aspectRatio")}
-          value={aspectRatioOptions.includes(aspectRatio) ? aspectRatio : aspectRatioOptions[0] || ""}
-          options={aspectRatioOptions.map((option) => ({ value: option, label: option }))}
-          disabled={running || !aspectRatioOptions.length}
-          onChange={onAspectRatioChange}
-        />
-        <label className="xyq-video-config-field">
-          <span className="xyq-video-config-field-label">{t("workflow.pixverseSeed")}</span>
-          <input
-            className="xyq-video-config-input nodrag"
-            type="text"
-            inputMode="numeric"
-            value={seedDraft}
-            disabled={running}
-            aria-label={t("workflow.pixverseSeed")}
-            onChange={(event) => onSeedDraftChange(event.currentTarget.value)}
-            onBlur={onSeedCommit}
-            onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
-          />
-        </label>
-        {!seedSupported ? <p className="xyq-video-config-note">{seedSaved ? t("xyqGen.savedNotSupported") : t("xyqGen.notSupportedYet")}</p> : null}
-      </div>
-      <div className="xyq-video-config-switches">
-        <div className="xyq-video-config-switch-row">
-          <Switch label={t("workflow.pixverseAudio")} checked={audio} onCheckedChange={onAudioChange} />
-        </div>
-        <div className="xyq-video-config-switch-row">
-          <Switch label={t("workflow.pixverseOffPeak")} checked={offPeak} onCheckedChange={onOffPeakChange} />
-          {!offPeakSupported ? <p className="xyq-video-config-note">{offPeakSaved ? t("xyqGen.savedNotSupported") : t("xyqGen.notSupportedYet")}</p> : null}
-        </div>
-        <div className="xyq-video-config-switch-row">
-          <Switch label={t("workflow.pixverseMultiShot")} checked={multiShot} onCheckedChange={onMultiShotChange} />
-          {!multiShotSupported ? <p className="xyq-video-config-note">{multiShotSaved ? t("xyqGen.savedNotSupported") : t("xyqGen.notSupportedYet")}</p> : null}
-        </div>
-        <div className="xyq-video-config-switch-row">
-          <Switch label={t("workflow.pixverseRelaxMode")} checked={relax} onCheckedChange={onRelaxChange} />
-        </div>
-      </div>
-      <section className="xyq-video-config-connect">
-        <h4 className="xyq-video-config-connect-title">
-          {connectedCount ? t("xyqGen.materialsConnected", { count: connectedCount }) : t("xyqGen.connectPromptNode")}
-        </h4>
-        <div className="xyq-video-config-connect-box">
-          <div className="xyq-video-config-connect-group">
-            <strong>{t("workflow.pixverseVideoInputs")}</strong>
-            {videoItems.length
-              ? videoItems.map((item) => <span key={item.alias}>{item.alias} · {item.name}</span>)
-              : <span className="xyq-video-config-connect-empty">{t("xyqGen.noVideoMaterials")}</span>}
-          </div>
-          <div className="xyq-video-config-connect-group">
-            <strong>{t("workflow.pixverseImageInputs")}</strong>
-            {imageItems.length
-              ? imageItems.map((item) => <span key={item.alias}>{item.alias} · {item.name}</span>)
-              : <span className="xyq-video-config-connect-empty">{t("xyqGen.noImageMaterials")}</span>}
-          </div>
-        </div>
-      </section>
-    </section>
   );
 }
 
@@ -969,11 +768,7 @@ function XyqGenNodeComponent({ id, data, selected, genKind }: Props & { genKind:
     });
   };
 
-  // --- Video node floating panels (Figma 5014-5268 / 5361 / 5433 + "视频生成" panel) ---
-  const [panelPinned, setPanelPinned] = useState(false);
-  const [nodeHovered, setNodeHovered] = useState(false);
-  const [hoverSuppressed, setHoverSuppressed] = useState(false);
-  const configPanelOpen = isVideo && (panelPinned || (nodeHovered && !hoverSuppressed));
+  // Model and parameter controls stay in compact popovers above the prompt panel.
   const [floatingMenu, setFloatingMenu] = useState<VideoFloatingMenu>(null);
   const toggleFloatingMenu = (menu: Exclude<VideoFloatingMenu, null>): void => {
     setFloatingMenu((current) => current === menu ? null : menu);
@@ -999,7 +794,6 @@ function XyqGenNodeComponent({ id, data, selected, genKind }: Props & { genKind:
   const relaxName = relaxEntry?.[0] ?? "relax_mode";
   const multiShotSpec = parameterSpecs.multi_shot;
   const offPeakSpec = parameterSpecs.off_peak;
-  const seedSpec = parameterSpecs.seed;
   const cameraEntry = Object.entries(parameterSpecs).find(([name]) => /camera/i.test(name));
   const cameraSpec = cameraEntry?.[1];
   const cameraName = cameraEntry?.[0] ?? "camera_movement";
@@ -1019,39 +813,11 @@ function XyqGenNodeComponent({ id, data, selected, genKind }: Props & { genKind:
   })();
   const cameraOptions = cameraSpec?.enum?.length ? cameraSpec.enum.map((value) => String(value)) : [];
   const cameraValue = typeof settings[cameraName] === "string" ? String(settings[cameraName]) : "";
-  const storedSeed = settings.seed;
-  const [seedDraft, setSeedDraft] = useState(storedSeed === undefined ? "" : String(storedSeed));
-  useEffect(() => {
-    setSeedDraft(storedSeed === undefined ? "" : String(storedSeed));
-  }, [storedSeed]);
-  const commitSeed = (): void => {
-    const trimmed = seedDraft.trim();
-    if (trimmed === "") {
-      if (storedSeed !== undefined) clearSetting("seed");
-      return;
-    }
-    if (/^\d+$/.test(trimmed)) {
-      if (Number(trimmed) !== storedSeed) changeSetting("seed", Number(trimmed));
-      return;
-    }
-    setSeedDraft(storedSeed === undefined ? "" : String(storedSeed));
-  };
-  const changeDuration = (value: string): void => {
-    const numeric = Number(value);
-    changeSetting("duration", value.trim() !== "" && Number.isFinite(numeric) ? numeric : value);
-  };
   const changeCamera = (value: string): void => {
     if (value) changeSetting(cameraName, value);
     else clearSetting(cameraName);
   };
 
-  const videoMethod = data.pixverseVideoMethod || "create";
-  const videoItems = connectedMedia
-    .filter(({ assignment }) => assignment.kind === "video")
-    .map(({ node, assignment }) => ({ alias: assignment.alias, name: node.data.attachments[0]?.originalName || node.data.title }));
-  const imageItems = connectedMedia
-    .filter(({ assignment }) => assignment.kind === "image")
-    .map(({ node, assignment }) => ({ alias: assignment.alias, name: node.data.attachments[0]?.originalName || node.data.title }));
   const referenceThumbs: VideoReferenceThumb[] = connectedMedia.map(({ node, assignment }) => {
     const attachment = node.data.attachments[0];
     return {
@@ -1062,9 +828,6 @@ function XyqGenNodeComponent({ id, data, selected, genKind }: Props & { genKind:
       fileUrl: attachment?.fileUrl
     };
   });
-  const modelSelectOptions = modelOptions.length
-    ? modelOptions
-    : [{ value: modelId, label: modelDisplayName || (loading ? t("xyqGen.modelLoading") : t("xyqGen.modelUnavailable")) }];
   const summaryLabel = `${aspectRatio} · ${quality.toUpperCase()} · ${duration}s`;
   const modelMenuItems: VideoModelMenuItem[] = (capabilities?.models || [])
     .filter((model) => !hiddenModels.includes(model.id))
@@ -1095,27 +858,16 @@ function XyqGenNodeComponent({ id, data, selected, genKind }: Props & { genKind:
   const runGeneration = (): void => {
     void taskNodeActions?.runPixverseGeneration?.(id);
   };
-  const handleRootMouseEnter = (): void => {
-    setNodeHovered(true);
-    setHoverSuppressed(false);
-  };
-  const handleRootMouseLeave = (): void => {
-    setNodeHovered(false);
-  };
-  const handleRootClick = (event: ReactMouseEvent<HTMLDivElement>): void => {
-    if (!isVideo) return;
-    if (event.target instanceof HTMLElement && event.target.closest(".xyq-video-prompt-panel, .xyq-video-config-panel")) return;
-    setHoverSuppressed(false);
-    setPanelPinned(true);
-  };
   const openConfigPanel = (): void => {
-    setFloatingMenu(null);
-    setHoverSuppressed(false);
-    setPanelPinned(true);
+    setFloatingMenu((current) => current === "params" ? null : "params");
   };
-  const closeConfigPanel = (): void => {
-    setPanelPinned(false);
-    setHoverSuppressed(true);
+  const openNodeConfig = (): void => {
+    if (isVideo) {
+      openConfigPanel();
+      return;
+    }
+    const node = document.querySelector(`[data-node-id="${id}"]`);
+    node?.querySelector(".xyq-gen-params")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   };
 
   useEffect(() => {
@@ -1129,29 +881,12 @@ function XyqGenNodeComponent({ id, data, selected, genKind }: Props & { genKind:
       if (event.key === "Escape") setFloatingMenu(null);
     };
     document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("keydown", onKeyDown, true);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("keydown", onKeyDown, true);
     };
   }, [floatingMenu]);
-
-  useEffect(() => {
-    if (!panelPinned) return undefined;
-    const onPointerDown = (event: PointerEvent): void => {
-      if (event.target instanceof HTMLElement && event.target.closest(`[data-node-id="${id}"]`)) return;
-      setPanelPinned(false);
-    };
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") setPanelPinned(false);
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [panelPinned, id]);
 
   const firstAttachment = isImage
     ? data.attachments.find((item) => item.kind === "image")
@@ -1194,12 +929,20 @@ function XyqGenNodeComponent({ id, data, selected, genKind }: Props & { genKind:
       onRun={isAudio ? () => setAudioNotice(true) : runGeneration}
       runDisabled={isAudio ? false : !canRun}
       runLabel={isAudio ? t("xyqGen.audioRun") : t("workflow.pixverseRun")}
-      onRootMouseEnter={isVideo ? handleRootMouseEnter : undefined}
-      onRootMouseLeave={isVideo ? handleRootMouseLeave : undefined}
-      onRootClick={isVideo ? handleRootClick : undefined}
+      headerClassName="xyq-gen-node-header-shell"
+      headerContent={(
+        <div className="xyq-gen-node-header-content">
+          <span className="xyq-gen-node-header-label">
+            <Icon name={isVideo ? "xyq-video-type" : isImage ? "image-square, picture, library.svg" : "voice-5-bars, soundwave.svg"} size={isVideo ? 12 : 14} />
+            {t(isImage ? "xyqGen.nodeKindImage" : isVideo ? "xyqGen.nodeKindVideo" : "xyqGen.nodeKindAudio")}
+          </span>
+          <button type="button" className="xyq-gen-node-header-open nodrag" aria-label={t("xyqGen.promptOpenParams")} onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); openNodeConfig(); }}>
+            <Icon name={isVideo ? "xyq-video-tag" : "external-link"} size={isVideo ? 12 : 14} />
+          </button>
+        </div>
+      )}
       floatingContent={isVideo ? (
-        <>
-          <VideoPromptPanel
+        <VideoPromptPanel
             promptDraft={prompt.draft}
             promptRef={promptRef}
             placeholder={promptPlaceholder}
@@ -1243,60 +986,18 @@ function XyqGenNodeComponent({ id, data, selected, genKind }: Props & { genKind:
             onCameraChange={changeCamera}
             audio={audioValue}
             onAudioChange={(checked) => changeSetting("audio", checked)}
+            offPeak={offPeakValue}
+            offPeakSupported={isSpecSupported(offPeakSpec)}
+            onOffPeakChange={(checked) => changeSetting("off_peak", checked)}
+            multiShot={multiShotValue}
+            multiShotSupported={isSpecSupported(multiShotSpec)}
+            onMultiShotChange={(checked) => changeSetting("multi_shot", checked)}
             relax={relaxValue}
             onRelaxChange={(checked) => changeSetting(relaxName, checked)}
             canRun={canRun}
             hasPrompt={Boolean(prompt.draft.trim())}
             onRun={runGeneration}
           />
-          {configPanelOpen ? (
-            <VideoGenerationConfigPanel
-              modelId={modelId}
-              modelOptions={modelSelectOptions}
-              modelLoading={loading}
-              onModelChange={changeModel}
-              quality={quality}
-              qualityOptions={qualityOptions}
-              onQualityChange={(value) => changeSetting("quality", value)}
-              count={countValue}
-              countOptions={countOptions}
-              onCountChange={(value) => changeSetting("count", value)}
-              duration={duration}
-              durationOptions={durationOptions}
-              onDurationChange={changeDuration}
-              aspectRatio={aspectRatio}
-              aspectRatioOptions={aspectRatioOptions}
-              onAspectRatioChange={(value) => changeSetting("aspect_ratio", value)}
-              seedDraft={seedDraft}
-              onSeedDraftChange={setSeedDraft}
-              onSeedCommit={commitSeed}
-              seedSupported={isSpecSupported(seedSpec)}
-              seedSaved={storedSeed !== undefined}
-              audio={audioValue}
-              onAudioChange={(checked) => changeSetting("audio", checked)}
-              relax={relaxValue}
-              onRelaxChange={(checked) => changeSetting(relaxName, checked)}
-              multiShot={multiShotValue}
-              multiShotSupported={isSpecSupported(multiShotSpec)}
-              multiShotSaved={settings.multi_shot !== undefined}
-              onMultiShotChange={(checked) => changeSetting("multi_shot", checked)}
-              offPeak={offPeakValue}
-              offPeakSupported={isSpecSupported(offPeakSpec)}
-              offPeakSaved={settings.off_peak !== undefined}
-              onOffPeakChange={(checked) => changeSetting("off_peak", checked)}
-              capabilitiesFailed={failed}
-              videoMethod={videoMethod}
-              modelDisplayName={modelDisplayName}
-              videoItems={videoItems}
-              imageItems={imageItems}
-              running={running}
-              canRun={canRun}
-              onRun={runGeneration}
-              runLabel={t("workflow.pixverseRun")}
-              onClose={closeConfigPanel}
-            />
-          ) : null}
-        </>
       ) : undefined}
     >
       <div className="xyq-gen-node nodrag">
@@ -1316,19 +1017,16 @@ function XyqGenNodeComponent({ id, data, selected, genKind }: Props & { genKind:
             <div className="xyq-gen-empty">
               {isVideo ? (
                 <button type="button" className="xyq-gen-play-button" onClick={openUpload} aria-label={t("xyqGen.upload")}>
-                  {/* Figma 5014-5314 播放按钮原形：40px #e6e6e6 圆角方块，三角为镂空 */}
-                  <svg width="40" height="40" viewBox="0 0 40 40" fill="none" aria-hidden="true">
-                    <path d="M20 3C24.6541 3 26.9814 2.99988 28.8574 3.63672C32.39 4.83591 35.1641 7.60997 36.3633 11.1426C37.0001 13.0186 37 15.3459 37 20C37 24.6541 37.0001 26.9814 36.3633 28.8574C35.1641 32.39 32.39 35.1641 28.8574 36.3633C26.9814 37.0001 24.6541 37 20 37C15.3459 37 13.0186 37.0001 11.1426 36.3633C7.60997 35.1641 4.83591 32.39 3.63672 28.8574C2.99988 26.9814 3 24.6541 3 20C3 15.3459 2.99988 13.0186 3.63672 11.1426C4.83591 7.60997 7.60997 4.83591 11.1426 3.63672C13.0186 2.99988 15.3459 3 20 3ZM19.25 14.3711C17.5833 13.4088 15.5 14.6116 15.5 16.5361V23.4639C15.5 25.3884 17.5833 26.5912 19.25 25.6289L25.25 22.165C26.9167 21.2028 26.9167 18.7972 25.25 17.835L19.25 14.3711Z" fill="#E6E6E6" />
-                  </svg>
+                  <Icon name="xyq-video-play" size={40} />
                 </button>
               ) : null}
               <div className="xyq-gen-empty-actions">
                 <button type="button" className="xyq-gen-empty-button" onClick={() => void taskNodeActions?.chooseFilesForNode(id)}>
-                  <Icon name="upload-documents" size={12} />
+                  <Icon name={isVideo ? "xyq-video-upload" : "upload-documents"} size={12} />
                   <span>{t("xyqGen.upload")}</span>
                 </button>
                 <button type="button" className="xyq-gen-empty-button" onClick={openLibrary}>
-                  <Icon name="image-square, picture, library.svg" size={12} />
+                  <Icon name={isVideo ? "xyq-video-library" : "image-square, picture, library.svg"} size={12} />
                   <span>{t("xyqGen.library")}</span>
                 </button>
               </div>
